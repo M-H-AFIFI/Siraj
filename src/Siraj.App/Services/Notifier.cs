@@ -41,7 +41,9 @@ internal static class Notifier
             case "stop":
                 App.Adhan.Stop();
                 break;
+            case "update":
             case "settings":
+                App.Updates?.RevealBanner();
                 App.ShowMainWindow("settings");
                 break;
             default:
@@ -95,6 +97,7 @@ internal static class Notifier
             .AddArgument("action", "settings")
             .AddText(loc.Format("win_update_available_title", v))
             .AddText(loc["win_update_available_body"])
+            .AddButton(new AppNotificationButton(loc["win_update_now"]).AddArgument("action", "settings"))
             .MuteAudio());
     }
 

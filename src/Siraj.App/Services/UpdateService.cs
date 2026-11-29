@@ -34,13 +34,17 @@ internal sealed record UpdateSnapshot(
 
 internal sealed class UpdateService : IDisposable
 {
-    private static readonly TimeSpan AutoCheckInterval = TimeSpan.FromHours(6);
+    private static readonly TimeSpan StartupCooldown = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan PeriodicInterval = TimeSpan.FromHours(4);
     private static readonly TimeSpan StartupCheckDelay = TimeSpan.FromSeconds(8);
 
     private readonly DispatcherQueue _dispatcher;
     private readonly HttpClient _http;
+    private readonly SemaphoreSlim _checkGate = new(1, 1);
     private readonly CancellationTokenSource _disposeCts = new();
     private CancellationTokenSource? _downloadCts;
+    private bool _periodicStarted;
+    private string? _notifiedVersion;
     private bool _disposed;
 
     public AppVersion CurrentVersion { get; }
@@ -84,17 +88,23 @@ internal sealed class UpdateService : IDisposable
     {
         _ = Task.Run(CleanupOldInstallers);
 
-        if (Snapshot.JustUpdated && !string.IsNullOrEmpty(App.Settings.Current.SkippedUpdateVersion)
+        if (!string.IsNullOrEmpty(App.Settings.Current.SkippedUpdateVersion)
             && AppVersion.TryParse(App.Settings.Current.SkippedUpdateVersion, out var skipped)
             && !skipped.IsNewerThan(CurrentVersion))
         {
             App.Settings.Update(s => s with { SkippedUpdateVersion = null });
         }
 
+        if (!_periodicStarted)
+        {
+            _periodicStarted = true;
+            _ = RunPeriodicChecksAsync(_disposeCts.Token);
+        }
+
         if (!App.Settings.Current.AutoCheckUpdates) return;
 
         if (App.Settings.Current.LastUpdateCheckUtc is { } last
-            && DateTimeOffset.UtcNow - last < AutoCheckInterval)
+            && DateTimeOffset.UtcNow - last < StartupCooldown)
         {
             return;
         }
@@ -104,24 +114,66 @@ internal sealed class UpdateService : IDisposable
             try
             {
                 await Task.Delay(StartupCheckDelay, _disposeCts.Token);
-                await CheckAsync(manual: false);
+                if (App.Settings.Current.AutoCheckUpdates)
+                    await CheckAsync(manual: false);
             }
             catch (OperationCanceledException) { }
             catch (Exception e) { Log.Error("background update check", e); }
         });
     }
 
+    private async Task RunPeriodicChecksAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(PeriodicInterval);
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                if (_disposed) break;
+                if (App.Settings.Current.AutoCheckUpdates)
+                    await CheckAsync(manual: false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e) { Log.Error("periodic update check", e); }
+    }
+
+    public void CheckIfDue()
+    {
+        if (_disposed || !App.Settings.Current.AutoCheckUpdates) return;
+        if (Snapshot.State is UpdateState.Checking or UpdateState.Downloading or UpdateState.Verifying or UpdateState.ReadyToInstall or UpdateState.Installing)
+            return;
+        if (App.Settings.Current.LastUpdateCheckUtc is { } last
+            && DateTimeOffset.UtcNow - last < StartupCooldown)
+        {
+            return;
+        }
+        _ = Task.Run(() => CheckAsync(manual: false));
+    }
+
     public async Task CheckAsync(bool manual)
     {
         if (_disposed) return;
-        if (Snapshot.State is UpdateState.Checking or UpdateState.Downloading or UpdateState.Verifying or UpdateState.Installing)
+        if (Snapshot.State is UpdateState.Downloading or UpdateState.Verifying or UpdateState.Installing)
+            return;
+        if (!manual && Snapshot.State == UpdateState.ReadyToInstall)
             return;
 
-        if (manual)
-            Publish(new UpdateSnapshot(UpdateState.Checking));
+        bool entered = manual
+            ? await TryEnterManualCheckAsync()
+            : await _checkGate.WaitAsync(0);
+        if (!entered) return;
 
         try
         {
+            if (_disposed) return;
+            if (Snapshot.State is UpdateState.Downloading or UpdateState.Verifying or UpdateState.Installing)
+                return;
+
+            var previous = Snapshot;
+            if (manual)
+                Publish(new UpdateSnapshot(UpdateState.Checking));
+
             string feedUrl = UpdateFeedParser.BuildFeedUrl(FeedSource);
             string json = await ReadTextAsync(feedUrl, _disposeCts.Token);
 
@@ -136,22 +188,29 @@ internal sealed class UpdateService : IDisposable
             {
                 Publish(manual
                     ? new UpdateSnapshot(UpdateState.UpToDate)
-                    : Snapshot with { State = UpdateState.Idle });
+                    : previous with { State = UpdateState.Idle, Release = null });
                 return;
             }
 
             if (!manual && string.Equals(App.Settings.Current.SkippedUpdateVersion, release.Version.ToString(), StringComparison.OrdinalIgnoreCase))
             {
-                Publish(Snapshot with { State = UpdateState.Idle });
+                Publish(previous with { State = UpdateState.Idle, Release = null });
                 return;
             }
 
-            Log.Info($"update available: v{release.Version} ({release.FileName})");
-            Publish(new UpdateSnapshot(UpdateState.Available, Release: release));
+            string versionText = release.Version.ToString();
+            bool keepDismissed = !manual
+                && previous.State == UpdateState.Available
+                && previous.Release?.Version == release.Version
+                && previous.BannerDismissed;
 
-            if (!manual && App.MainWindowInstance == null)
+            Log.Info($"update available: v{release.Version} ({release.FileName})");
+            Publish(new UpdateSnapshot(UpdateState.Available, Release: release, BannerDismissed: keepDismissed));
+
+            if (!manual && App.MainWindowInstance == null && !string.Equals(_notifiedVersion, versionText, StringComparison.OrdinalIgnoreCase))
             {
-                _dispatcher.TryEnqueue(() => Notifier.ShowUpdateAvailable(release.Version.ToString()));
+                _notifiedVersion = versionText;
+                _dispatcher.TryEnqueue(() => Notifier.ShowUpdateAvailable(versionText));
             }
         }
         catch (OperationCanceledException) { }
@@ -160,8 +219,25 @@ internal sealed class UpdateService : IDisposable
             Log.Error("update check failed", e);
             if (manual)
                 Publish(new UpdateSnapshot(UpdateState.Failed, ErrorKey: "win_update_failed"));
-            else
+            else if (Snapshot.State == UpdateState.Checking)
                 Publish(Snapshot with { State = UpdateState.Idle });
+        }
+        finally
+        {
+            _checkGate.Release();
+        }
+    }
+
+    private async Task<bool> TryEnterManualCheckAsync()
+    {
+        try
+        {
+            await _checkGate.WaitAsync(_disposeCts.Token);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
         }
     }
 
@@ -286,6 +362,12 @@ internal sealed class UpdateService : IDisposable
             Publish(Snapshot with { JustUpdated = false });
         else
             Publish(Snapshot with { BannerDismissed = true });
+    }
+
+    public void RevealBanner()
+    {
+        if (Snapshot.BannerDismissed)
+            Publish(Snapshot with { BannerDismissed = false });
     }
 
     public void SkipAvailableVersion()

@@ -107,4 +107,120 @@ public class UpdaterTest
         Assert.Equal(new string('b', 64), UpdateFeedParser.ParseSha256Sums(sums, "sirajsetup-1.2.0-arm64.exe"));
         Assert.Null(UpdateFeedParser.ParseSha256Sums("not-a-hash  SirajSetup-1.2.0-x64.exe", "SirajSetup-1.2.0-x64.exe"));
     }
+
+    [Fact]
+    public void DetectsV110UpgradeFromV100ViaGitHubReleasesAndManifest()
+    {
+        var v100 = AppVersion.FromAssemblyVersion(new Version(1, 0, 0, 0));
+        var v110 = new AppVersion(1, 1, 0);
+        string shaX64 = new string('c', 64);
+        string shaArm64 = new string('d', 64);
+
+        string releasesJson = """
+        [
+          {
+            "tag_name": "v1.1.0",
+            "draft": false,
+            "prerelease": false,
+            "html_url": "https://github.com/M-H-AFIFI/Siraj/releases/tag/v1.1.0",
+            "published_at": "2026-11-28T20:00:00Z",
+            "body": "Lower background memory usage in the system tray, smoother page transitions, and reliable update checks.",
+            "assets": [
+              {
+                "name": "SirajSetup-1.1.0-x64.exe",
+                "browser_download_url": "https://github.com/M-H-AFIFI/Siraj/releases/download/v1.1.0/SirajSetup-1.1.0-x64.exe",
+                "size": 59244544
+              },
+              {
+                "name": "SirajSetup-1.1.0-arm64.exe",
+                "browser_download_url": "https://github.com/M-H-AFIFI/Siraj/releases/download/v1.1.0/SirajSetup-1.1.0-arm64.exe",
+                "size": 57461760
+              },
+              {
+                "name": "SHA256SUMS.txt",
+                "browser_download_url": "https://github.com/M-H-AFIFI/Siraj/releases/download/v1.1.0/SHA256SUMS.txt",
+                "size": 182
+              },
+              {
+                "name": "windows-latest.json",
+                "browser_download_url": "https://github.com/M-H-AFIFI/Siraj/releases/download/v1.1.0/windows-latest.json",
+                "size": 612
+              }
+            ]
+          },
+          {
+            "tag_name": "v1.0.0",
+            "draft": false,
+            "prerelease": false,
+            "html_url": "https://github.com/M-H-AFIFI/Siraj/releases/tag/v1.0.0",
+            "published_at": "2026-11-26T21:10:00Z",
+            "body": "Initial Windows release.",
+            "assets": [
+              {
+                "name": "SirajSetup-1.0.0-x64.exe",
+                "browser_download_url": "https://github.com/M-H-AFIFI/Siraj/releases/download/v1.0.0/SirajSetup-1.0.0-x64.exe",
+                "size": 59200000
+              },
+              {
+                "name": "SirajSetup-1.0.0-arm64.exe",
+                "browser_download_url": "https://github.com/M-H-AFIFI/Siraj/releases/download/v1.0.0/SirajSetup-1.0.0-arm64.exe",
+                "size": 57400000
+              }
+            ]
+          }
+        ]
+        """;
+
+        var ghX64 = UpdateFeedParser.ParseGitHubReleasesJson(releasesJson, "x64");
+        Assert.NotNull(ghX64);
+        Assert.Equal(v110, ghX64!.Version);
+        Assert.True(ghX64.Version.IsNewerThan(v100));
+        Assert.False(ghX64.Version.IsNewerThan(v110));
+        Assert.Equal("SirajSetup-1.1.0-x64.exe", ghX64.FileName);
+        Assert.Equal("https://github.com/M-H-AFIFI/Siraj/releases/download/v1.1.0/SirajSetup-1.1.0-x64.exe", ghX64.DownloadUrl);
+        Assert.Equal("https://github.com/M-H-AFIFI/Siraj/releases/download/v1.1.0/SHA256SUMS.txt", ghX64.Sha256SumsUrl);
+
+        var ghArm64 = UpdateFeedParser.ParseGitHubReleasesJson(releasesJson, "ARM64");
+        Assert.NotNull(ghArm64);
+        Assert.Equal(v110, ghArm64!.Version);
+        Assert.True(ghArm64.Version.IsNewerThan(v100));
+        Assert.Equal("SirajSetup-1.1.0-arm64.exe", ghArm64.FileName);
+
+        string sumsContent = $"{shaArm64}  SirajSetup-1.1.0-arm64.exe\r\n{shaX64}  SirajSetup-1.1.0-x64.exe\r\n";
+        Assert.Equal(shaX64, UpdateFeedParser.ParseSha256Sums(sumsContent, ghX64.FileName));
+        Assert.Equal(shaArm64, UpdateFeedParser.ParseSha256Sums(sumsContent, ghArm64.FileName));
+
+        string windowsLatestJson = $$"""
+        {
+          "version": "1.1.0",
+          "publishedAt": "2026-11-28T20:00:00Z",
+          "notes": "Lower background memory usage in the system tray, smoother page transitions, and reliable update checks.",
+          "assets": {
+            "x64": {
+              "fileName": "SirajSetup-1.1.0-x64.exe",
+              "url": "https://github.com/M-H-AFIFI/Siraj/releases/download/v1.1.0/SirajSetup-1.1.0-x64.exe",
+              "sha256": "{{shaX64}}",
+              "size": 59244544
+            },
+            "arm64": {
+              "fileName": "SirajSetup-1.1.0-arm64.exe",
+              "url": "https://github.com/M-H-AFIFI/Siraj/releases/download/v1.1.0/SirajSetup-1.1.0-arm64.exe",
+              "sha256": "{{shaArm64}}",
+              "size": 57461760
+            }
+          }
+        }
+        """;
+
+        var manifestX64 = UpdateFeedParser.ParseManifestJson(windowsLatestJson, "x64");
+        Assert.NotNull(manifestX64);
+        Assert.Equal(v110, manifestX64!.Version);
+        Assert.True(manifestX64.Version.IsNewerThan(v100));
+        Assert.Equal(shaX64, manifestX64.Sha256);
+
+        var manifestArm64 = UpdateFeedParser.ParseManifestJson(windowsLatestJson, "arm64");
+        Assert.NotNull(manifestArm64);
+        Assert.Equal(v110, manifestArm64!.Version);
+        Assert.Equal(shaArm64, manifestArm64.Sha256);
+    }
 }

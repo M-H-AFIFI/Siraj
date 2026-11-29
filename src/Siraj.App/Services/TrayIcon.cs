@@ -175,7 +175,11 @@ internal sealed class TrayIcon : IDisposable
                     case IdTaskbar:
                         App.Settings.Update(s => s with { TaskbarWidget = s.TaskbarWidget with { Enabled = !s.TaskbarWidget.Enabled } });
                         break;
-                    case IdUpdate or IdSettings:
+                    case IdUpdate:
+                        App.Updates?.RevealBanner();
+                        App.ShowMainWindow("settings");
+                        break;
+                    case IdSettings:
                         App.ShowMainWindow("settings");
                         break;
                     case IdQuit:
