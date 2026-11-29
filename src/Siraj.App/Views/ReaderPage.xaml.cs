@@ -18,6 +18,8 @@ public sealed partial class ReaderPage : Page
     private int _page = 1;
     private (int Surah, int Ayah)? _selected;
     private bool _building;
+    private bool _subscribed;
+    private bool _turnRemoved;
     private MushafColors _mushafColors = MushafColors.For("Light", "Creamy", false, false, Microsoft.UI.Colors.Green);
 
     public ReaderPage()
@@ -26,19 +28,35 @@ public sealed partial class ReaderPage : Page
         LeftPage.AyahClicked += ayah => Select(ayah, LeftPage.PageNumber);
         RightPage.AyahClicked += ayah => Select(ayah, RightPage.PageNumber);
         Pages.SizeChanged += (_, _) => Arrange();
-        Loaded += (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!_subscribed)
         {
             App.QuranPlayer.Changed += OnPlayer;
             App.Theme.Changed += ApplyColors;
-            Focus(FocusState.Programmatic);
-        };
-        Unloaded += (_, _) =>
+            _subscribed = true;
+        }
+        Focus(FocusState.Programmatic);
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_subscribed)
         {
             App.QuranPlayer.Changed -= OnPlayer;
             App.Theme.Changed -= ApplyColors;
-            FinishTurnNow();
+            _subscribed = false;
+        }
+        FinishTurnNow();
+        if (!_turnRemoved)
+        {
+            _turnRemoved = true;
             TurnLayer.RemoveFromVisualTree();
-        };
+        }
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)

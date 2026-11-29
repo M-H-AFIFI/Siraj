@@ -26,32 +26,57 @@ public sealed partial class SettingsPage : Page
     private ContentControl? _swatches;
     private ContentControl? _sceneGridSlot;
     private ContentControl? _previewSlot;
+    private LiveBackdropControl? _previewBackdrop;
     private ContentControl? _voicePortraitSlot;
     private TextBlock? _voiceStatus;
     private Button? _listen;
     private UIElement? _locationAnchor;
     private ContentControl? _updateStatusSlot;
+    private bool _subscribed;
+    private bool _unloaded;
+    private bool _deferredBuilt;
+    private bool _deferredQueued;
+    private bool _thumbsComplete;
+    private int _sceneGen;
+    private int _buildGen;
 
     public SettingsPage()
     {
         InitializeComponent();
         NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Required;
-        Loaded += (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+        Build();
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        _unloaded = false;
+        if (!_subscribed)
         {
             App.Settings.Changed += OnSettingsChanged;
             App.Adhan.PlayingChanged += OnPlaying;
             VoiceDownloads.Changed += UpdateVoiceStatus;
             App.Updates.StateChanged += RefreshUpdateCard;
-            RefreshUpdateCard();
-        };
-        Unloaded += (_, _) =>
+            _subscribed = true;
+        }
+        if (!_deferredBuilt) ScheduleDeferredSections();
+        if (!_thumbsComplete) BuildSceneGrid();
+        RefreshUpdateCard();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        _unloaded = true;
+        _sceneGen++;
+        if (_subscribed)
         {
             App.Settings.Changed -= OnSettingsChanged;
             App.Adhan.PlayingChanged -= OnPlaying;
             VoiceDownloads.Changed -= UpdateVoiceStatus;
             App.Updates.StateChanged -= RefreshUpdateCard;
-        };
-        Build();
+            _subscribed = false;
+        }
     }
 
     private static AppSettings S => App.Settings.Current;
@@ -86,6 +111,18 @@ public sealed partial class SettingsPage : Page
     private void Build()
     {
         var loc = Loc.Current;
+        _buildGen++;
+        _deferredBuilt = false;
+        _deferredQueued = false;
+        _locationAnchor = null;
+        _placeText = null;
+        _locateStatus = null;
+        _voicePortraitSlot = null;
+        _voiceStatus = null;
+        _listen = null;
+        _updateStatusSlot = null;
+        _previewBackdrop?.ReleaseSwapChain();
+        _previewBackdrop = null;
         Body.Children.Clear();
 
         var title = Ui.Text(loc["settings_title"], "SirajTitle");
@@ -136,6 +173,28 @@ public sealed partial class SettingsPage : Page
                 Ui.Toggle(S.LiveSkySync, v => Set(s => s with { LiveSkySync = v }))),
             Ui.Row(loc["settings_reduce_motion"], loc["win_motion_desc"],
                 Ui.Toggle(S.ReduceMotion, v => Set(s => s with { ReduceMotion = v })))));
+
+        ScheduleDeferredSections();
+    }
+
+    private void ScheduleDeferredSections()
+    {
+        if (_deferredBuilt || _deferredQueued) return;
+        _deferredQueued = true;
+        int gen = _buildGen;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _deferredQueued = false;
+            if (_unloaded || _buildGen != gen) return;
+            EnsureDeferredSections();
+        });
+    }
+
+    private void EnsureDeferredSections()
+    {
+        if (_deferredBuilt) return;
+        _deferredBuilt = true;
+        var loc = Loc.Current;
 
         var locSec = Ui.SectionWithIcon(loc["settings_location"], "location_on");
         _locationAnchor = locSec;
@@ -448,6 +507,7 @@ public sealed partial class SettingsPage : Page
         _quickPlaceSub.MaxLines = 1;
         tiles.Children.Add(QuickTile("location_on", loc["settings_location"], _quickPlaceSub, () =>
         {
+            EnsureDeferredSections();
             if (_locationAnchor is FrameworkElement fe) fe.StartBringIntoView();
         }));
 
@@ -499,6 +559,8 @@ public sealed partial class SettingsPage : Page
     private void BuildPreviewCard()
     {
         if (_previewSlot == null) return;
+        _previewBackdrop?.ReleaseSwapChain();
+        _previewBackdrop = null;
         var loc = Loc.Current;
         var scene = LiveScenes.Find(S.LiveScene);
         var scheme = App.Theme.Scheme;
@@ -533,14 +595,15 @@ public sealed partial class SettingsPage : Page
 
         if (S.LiveBackground)
         {
-            stage.Children.Add(new LiveBackdropControl
+            _previewBackdrop = new LiveBackdropControl
             {
                 OverrideScene = S.LiveScene,
                 OverrideLive = true,
                 OverrideGlass = S.GlassUi,
                 DrawVeil = true,
                 Animate = true,
-            });
+            };
+            stage.Children.Add(_previewBackdrop);
         }
 
         var content = new StackPanel { Spacing = 14, Padding = new Thickness(18, 16, 18, 16) };
@@ -625,10 +688,12 @@ public sealed partial class SettingsPage : Page
     private void BuildSceneGrid()
     {
         if (_sceneGridSlot == null) return;
+        int gen = ++_sceneGen;
         var loc = Loc.Current;
         var scheme = App.Theme.Scheme;
         string activeSceneId = LiveScenes.NormalizeId(S.LiveScene);
         var items = new List<UIElement>(LiveScenes.All.Count + 1);
+        var pending = new List<(string SceneId, Image Target)>(LiveScenes.All.Count);
 
         {
             bool plainChosen = !S.LiveBackground;
@@ -644,31 +709,62 @@ public sealed partial class SettingsPage : Page
                     new GradientStop { Color = ThemeService.ToColor(plainBot), Offset = 1 },
                 },
             };
-            items.Add(BuildSceneTile(loc["looks_background_plain"], thumb: null, fallbackFill: plainFill, plainChosen,
-                lightLabel: scheme.IsDark, () => Set(s => s with { LiveBackground = false })));
+            items.Add(BuildSceneTile(loc["looks_background_plain"], thumb: null, imageSlot: out _, fallbackFill: plainFill, plainChosen,
+                lightLabel: scheme.IsDark, includeImageSlot: false, () => Set(s => s with { LiveBackground = false })));
         }
 
         foreach (var scene in LiveScenes.All)
         {
             bool chosen = S.LiveBackground && string.Equals(activeSceneId, scene.Id, StringComparison.OrdinalIgnoreCase);
-            var thumb = SceneThumbCache.Get(scene.Id);
+            SceneThumbCache.TryGet(scene.Id, out var thumb);
             string sceneId = scene.Id;
-            items.Add(BuildSceneTile(loc[scene.TitleKey], thumb: thumb, fallbackFill: Kit.B("SirajSurfaceContainerHighBrush"),
-                chosen, lightLabel: true, () => Set(s => s with { LiveBackground = true, LiveScene = sceneId })));
+            items.Add(BuildSceneTile(loc[scene.TitleKey], thumb: thumb, imageSlot: out var img, fallbackFill: Kit.B("SirajSurfaceContainerHighBrush"),
+                chosen, lightLabel: true, includeImageSlot: true, () => Set(s => s with { LiveBackground = true, LiveScene = sceneId })));
+            if (thumb == null && img != null)
+                pending.Add((sceneId, img));
         }
 
         _sceneGridSlot.Content = Kit.Columns(136, 10, items);
+        if (pending.Count == 0)
+        {
+            _thumbsComplete = true;
+            return;
+        }
+
+        _thumbsComplete = false;
+        int idx = 0;
+        void PumpThumbs()
+        {
+            if (_unloaded || _sceneGen != gen) return;
+            int end = Math.Min(idx + 3, pending.Count);
+            for (int i = idx; i < end; i++)
+            {
+                var (id, target) = pending[i];
+                target.Source = SceneThumbCache.Get(id);
+            }
+            idx = end;
+            if (idx < pending.Count)
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PumpThumbs);
+            else
+                _thumbsComplete = true;
+        }
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PumpThumbs);
     }
 
-    private static Button BuildSceneTile(string title, Microsoft.UI.Xaml.Media.ImageSource? thumb, Brush fallbackFill,
-        bool chosen, bool lightLabel, Action click)
+    private static Button BuildSceneTile(string title, Microsoft.UI.Xaml.Media.ImageSource? thumb, out Image? imageSlot, Brush fallbackFill,
+        bool chosen, bool lightLabel, bool includeImageSlot, Action click)
     {
         var tile = new Grid { Height = 88 };
-
-        if (thumb != null)
-            tile.Children.Add(new Image { Source = thumb, Stretch = Stretch.UniformToFill });
+        tile.Children.Add(new Border { Background = fallbackFill });
+        if (includeImageSlot)
+        {
+            imageSlot = new Image { Source = thumb, Stretch = Stretch.UniformToFill };
+            tile.Children.Add(imageSlot);
+        }
         else
-            tile.Children.Add(new Border { Background = fallbackFill });
+        {
+            imageSlot = null;
+        }
 
         if (chosen)
         {
@@ -827,13 +923,13 @@ public sealed partial class SettingsPage : Page
 
     private void UpdatePlace()
     {
-        if (_placeText == null) return;
         var loc = Loc.Current;
         var place = S.Location;
         string display = place == null ? loc["settings_not_set"]
             : place.DisplayName(loc.Language) ?? loc["win_location_coordinates"];
-        _placeText.Text = display;
         if (_quickPlaceSub != null) _quickPlaceSub.Text = display;
+        if (_placeText == null) return;
+        _placeText.Text = display;
         if (place != null && _locateStatus != null)
             _locateStatus.Text = loc.Digitize($"{place.Latitude:0.0000}, {place.Longitude:0.0000}") + loc.Sep + place.TimeZone;
     }

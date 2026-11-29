@@ -13,11 +13,19 @@ public sealed partial class NamesPage : Page
     private readonly ContentControl _grid = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private string _query = "";
     private int _selected;
+    private bool _unloaded;
+    private int _fillGen;
     private readonly Dictionary<int, Button> _buttons = [];
 
     public NamesPage()
     {
         InitializeComponent();
+        Loaded += (_, _) => _unloaded = false;
+        Unloaded += (_, _) =>
+        {
+            _unloaded = true;
+            _fillGen++;
+        };
         var loc = Loc.Current;
         var header = new StackPanel { Spacing = 12 };
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 0, 4, 0) };
@@ -44,6 +52,7 @@ public sealed partial class NamesPage : Page
 
     private void Fill()
     {
+        int gen = ++_fillGen;
         var loc = Loc.Current;
         var names = AllahNames.All.Where(n => n.Matches(_query)).ToList();
         if (names.Count == 0)
@@ -55,7 +64,11 @@ public sealed partial class NamesPage : Page
             return;
         }
         _buttons.Clear();
-        _grid.Content = Kit.Columns(136, 8, names.Select(n => (UIElement)Tile(n)).ToList());
+        _grid.Content = Kit.ChunkedColumns(
+            136, 8, names, firstBatch: 24, batchSize: 25,
+            n => Tile(n),
+            () => !_unloaded && _fillGen == gen,
+            DispatcherQueue);
     }
 
     private Button Tile(AllahName name)

@@ -18,6 +18,7 @@ public sealed partial class CalendarPage : Page
     private int _viewYear;
     private int _viewMonth;
     private DateOnly? _selectedDate;
+    private bool _subscribed;
 
     public CalendarPage()
     {
@@ -33,17 +34,29 @@ public sealed partial class CalendarPage : Page
         _body = body;
         Content = root;
 
-        Loaded += (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!_subscribed)
         {
             App.Theme.Changed += Refresh;
             App.Clock.DayChanged += Refresh;
-            Refresh();
-        };
-        Unloaded += (_, _) =>
+            _subscribed = true;
+        }
+        Refresh();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_subscribed)
         {
             App.Theme.Changed -= Refresh;
             App.Clock.DayChanged -= Refresh;
-        };
+            _subscribed = false;
+        }
     }
 
     private static DateOnly Today => App.Clock.Place?.Today(App.Clock.Now) ?? DateOnly.FromDateTime(App.Clock.Now.LocalDateTime);

@@ -17,6 +17,8 @@ public sealed partial class WorshipPage : Page
 {
     private readonly StackPanel _body;
     private bool _entered;
+    private bool _subscribed;
+    private bool _dirtyQueued;
     private string _builtKey = "";
 
     public WorshipPage()
@@ -26,22 +28,34 @@ public sealed partial class WorshipPage : Page
         var (root, body) = Kit.Page(Loc.Current["azkar_screen_title"], Loc.Current["azkar_screen_verse"], 1120);
         _body = body;
         Content = root;
-        Loaded += (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!_subscribed)
         {
             App.Journal.Changed += OnDirty;
             App.Media.Changed += OnDirty;
             App.Theme.Changed += OnDirty;
             App.Quran.Changed += OnDirty;
-            string key = CurrentKey();
-            if (_body.Children.Count == 0 || key != _builtKey) Refresh();
-        };
-        Unloaded += (_, _) =>
+            _subscribed = true;
+        }
+        string key = CurrentKey();
+        if (_body.Children.Count == 0 || key != _builtKey) Refresh();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_subscribed)
         {
             App.Journal.Changed -= OnDirty;
             App.Media.Changed -= OnDirty;
             App.Theme.Changed -= OnDirty;
             App.Quran.Changed -= OnDirty;
-        };
+            _subscribed = false;
+        }
     }
 
     private string CurrentKey() =>
@@ -49,8 +63,14 @@ public sealed partial class WorshipPage : Page
 
     private void OnDirty()
     {
-        _builtKey = "";
-        Refresh();
+        if (!IsLoaded || _dirtyQueued) return;
+        _dirtyQueued = true;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _dirtyQueued = false;
+            if (!IsLoaded) return;
+            if (CurrentKey() != _builtKey) Refresh();
+        });
     }
 
     private static DateOnly Today => App.Clock.Place?.Today(App.Clock.Now) ?? DateOnly.FromDateTime(App.Clock.Now.LocalDateTime);

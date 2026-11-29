@@ -138,4 +138,39 @@ public class SettingsTest
             Directory.Delete(dir, true);
         }
     }
+
+    [Fact]
+    public void PersistsWindowPlacement()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "siraj-window-settings-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new SettingsStore(dir);
+            Assert.Null(store.Current.WindowX);
+            Assert.Null(store.Current.WindowY);
+            Assert.Null(store.Current.WindowWidth);
+            Assert.Null(store.Current.WindowHeight);
+            Assert.False(store.Current.WindowMaximized);
+
+            store.Update(s => s with
+            {
+                WindowX = 140,
+                WindowY = 90,
+                WindowWidth = 1320,
+                WindowHeight = 860,
+                WindowMaximized = true,
+            });
+
+            var reloaded = new SettingsStore(dir).Current;
+            Assert.Equal(140, reloaded.WindowX);
+            Assert.Equal(90, reloaded.WindowY);
+            Assert.Equal(1320, reloaded.WindowWidth);
+            Assert.Equal(860, reloaded.WindowHeight);
+            Assert.True(reloaded.WindowMaximized);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
 }

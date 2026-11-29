@@ -15,6 +15,25 @@ public sealed partial class ListenPage : Page
 {
     private enum ListenFilter { All, Murattal, Mujawwad, Riwayah }
 
+    private sealed record HubCardParts(
+        string ReciterId,
+        Border Avatar,
+        Grid NameRow,
+        Border Pill,
+        TextBlock PillText,
+        Button PlayBtn,
+        SirajVectorIcon PlayIcon,
+        Button Card);
+
+    private sealed record SurahCardParts(
+        int SurahNumber,
+        Border NumBox,
+        TextBlock NumText,
+        TextBlock TitleText,
+        StackPanel Trailing,
+        SirajVectorIcon TrailingIcon,
+        Button Card);
+
     private ListenFilter _filter = ListenFilter.All;
     private string _query = "";
     private string _surahQuery = "";
@@ -22,33 +41,57 @@ public sealed partial class ListenPage : Page
     private RareCollection? _selectedRare;
     private StackPanel? _hubListHost;
     private StackPanel? _surahListHost;
+    private Border? _reciterHeroAvatar;
     private TextBlock? _ambientLabel;
     private Button? _ambientBtn;
+    private readonly List<HubCardParts> _hubCards = [];
+    private readonly List<SurahCardParts> _surahCards = [];
     private string _builtStateKey = "";
+    private bool _subscribed;
+    private bool _listComplete = true;
+    private int _fillGen;
+    private int _surahGen;
 
     public ListenPage()
     {
         InitializeComponent();
         NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Required;
-        Loaded += (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!_subscribed)
         {
             App.Media.Changed += OnMediaChanged;
             App.Theme.Changed += OnThemeChanged;
-            string stateKey = CurrentStateKey();
-            if (Content == null || stateKey != _builtStateKey)
-                RebuildView();
-            else
-                UpdateAmbientChip();
-        };
-        Unloaded += (_, _) =>
+            _subscribed = true;
+        }
+        string stateKey = CurrentStateKey();
+        if (Content == null || stateKey != _builtStateKey || !_listComplete)
+            RebuildView();
+        else
+        {
+            UpdateAmbientChip();
+            UpdateIndicatorsInPlace();
+        }
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        _fillGen++;
+        _surahGen++;
+        if (_subscribed)
         {
             App.Media.Changed -= OnMediaChanged;
             App.Theme.Changed -= OnThemeChanged;
-        };
+            _subscribed = false;
+        }
     }
 
     private string CurrentStateKey() =>
-        $"{App.Theme.Scheme.Primary}|{App.Theme.IsDark}|{App.Theme.IsGlass}|{App.Media.Kind}|{App.Media.CurrentTrack?.Id}|{App.Media.IsPlaying}|{App.Media.ActiveAmbientId}|{_selectedReciter?.Id}|{_selectedRare?.Id}";
+        $"{App.Theme.Scheme.Primary}|{App.Theme.IsDark}|{App.Theme.IsGlass}|{_selectedReciter?.Id}|{_selectedRare?.Id}";
 
     private void OnThemeChanged()
     {
@@ -59,11 +102,78 @@ public sealed partial class ListenPage : Page
     private void OnMediaChanged()
     {
         if (!IsLoaded) return;
-        _builtStateKey = CurrentStateKey();
         UpdateAmbientChip();
-        if (_selectedReciter != null) FillReciterSurahs(_selectedReciter);
-        else if (_selectedRare != null) ShowRareDetail(_selectedRare);
-        else FillHubReciters();
+        if (_selectedRare != null)
+        {
+            ShowRareDetail(_selectedRare);
+            return;
+        }
+        UpdateIndicatorsInPlace();
+    }
+
+    private void UpdateIndicatorsInPlace()
+    {
+        bool isListen = App.Media.Kind == MediaKind.Listen;
+        string? activeReciterId = isListen ? App.Media.CurrentTrack?.ReciterId : null;
+        int? activeSurah = isListen ? App.Media.CurrentTrack?.SurahNumber : null;
+        bool isPlaying = isListen && App.Media.IsPlaying;
+
+        if (_selectedReciter != null)
+        {
+            if (_reciterHeroAvatar != null)
+            {
+                bool heroPlaying = activeReciterId == _selectedReciter.Id && isPlaying;
+                _reciterHeroAvatar.BorderBrush = Kit.B(heroPlaying ? "SirajPrimaryBrush" : "SirajGlassBorderBrush");
+                _reciterHeroAvatar.BorderThickness = new Thickness(heroPlaying ? 2.2 : 1);
+            }
+            foreach (var c in _surahCards)
+            {
+                bool isThis = activeReciterId == _selectedReciter.Id && activeSurah == c.SurahNumber;
+                bool playingThis = isThis && isPlaying;
+                c.NumBox.Background = Kit.B(isThis ? "SirajPrimaryBrush" : "SirajPrimarySoftBrush");
+                c.NumText.Foreground = Kit.B(isThis ? "SirajOnPrimaryBrush" : "SirajPrimaryBrush");
+                c.TitleText.Foreground = Kit.B(isThis ? "SirajPrimaryBrush" : "SirajOnSurfaceBrush");
+                c.Card.BorderBrush = Kit.Clone(isThis ? "SirajPrimaryBrush" : "SirajGlassBorderBrush");
+                c.Card.Resources["ButtonBorderBrush"] = Kit.Clone(isThis ? "SirajPrimaryBrush" : "SirajGlassBorderBrush");
+                c.TrailingIcon.IconKey = playingThis ? "pause" : "play";
+                bool hasEq = c.Trailing.Children.Count > 1 && c.Trailing.Children[0] is EqualizerBars;
+                if (playingThis && !hasEq)
+                    c.Trailing.Children.Insert(0, new EqualizerBars(14) { IsActive = true });
+                else if (!playingThis && hasEq)
+                {
+                    ((EqualizerBars)c.Trailing.Children[0]).IsActive = false;
+                    c.Trailing.Children.RemoveAt(0);
+                }
+            }
+            return;
+        }
+
+        foreach (var c in _hubCards)
+        {
+            bool activeHere = activeReciterId == c.ReciterId;
+            bool playingHere = activeHere && isPlaying;
+            c.Avatar.BorderBrush = Kit.B(playingHere ? "SirajPrimaryBrush" : "SirajGlassBorderBrush");
+            c.Avatar.BorderThickness = new Thickness(playingHere ? 2.2 : 1);
+            c.Pill.Background = Kit.B(activeHere ? "SirajPrimarySoftBrush" : "SirajGlassPillBrush");
+            c.PillText.Foreground = Kit.B(activeHere ? "SirajPrimaryBrush" : "SirajOnSurfaceVariantBrush");
+            c.PlayBtn.Background = Kit.B(playingHere ? "SirajPrimaryBrush" : "SirajPrimarySoftBrush");
+            c.PlayIcon.IconKey = playingHere ? "pause" : "play";
+            c.PlayIcon.Brush = Kit.B(playingHere ? "SirajOnPrimaryBrush" : "SirajPrimaryBrush");
+            c.Card.BorderBrush = Kit.Clone(activeHere ? "SirajPrimaryBrush" : "SirajGlassBorderBrush");
+            c.Card.Resources["ButtonBorderBrush"] = Kit.Clone(activeHere ? "SirajPrimaryBrush" : "SirajGlassBorderBrush");
+            bool hasEq = c.NameRow.Children.Count > 1 && c.NameRow.Children[1] is EqualizerBars;
+            if (playingHere && !hasEq)
+            {
+                var eq = new EqualizerBars(12) { IsActive = true, VerticalAlignment = VerticalAlignment.Center };
+                Grid.SetColumn(eq, 1);
+                c.NameRow.Children.Add(eq);
+            }
+            else if (!playingHere && hasEq)
+            {
+                ((EqualizerBars)c.NameRow.Children[1]).IsActive = false;
+                c.NameRow.Children.RemoveAt(1);
+            }
+        }
     }
 
     private void RebuildView()
@@ -141,7 +251,11 @@ public sealed partial class ListenPage : Page
     private void FillHubReciters()
     {
         if (_hubListHost == null) return;
+        int gen = ++_fillGen;
         _hubListHost.Children.Clear();
+        _hubCards.Clear();
+        _surahCards.Clear();
+        _reciterHeroAvatar = null;
         var loc = Loc.Current;
 
         if (_filter == ListenFilter.All)
@@ -199,12 +313,15 @@ public sealed partial class ListenPage : Page
 
         if (reciters.Count == 0)
         {
+            _listComplete = true;
             _hubListHost.Children.Add(Kit.Card(Kit.Text(loc["listen_no_results"], "SirajCaption")));
             return;
         }
 
-        var cards = new List<UIElement>(reciters.Count);
-        foreach (var reciter in reciters)
+        _listComplete = reciters.Count <= 18;
+        int builtCount = 0;
+
+        UIElement BuildReciterCard(Reciter reciter)
         {
             bool activeHere = App.Media.Kind == MediaKind.Listen && App.Media.CurrentTrack?.ReciterId == reciter.Id;
             bool playingHere = activeHere && App.Media.IsPlaying;
@@ -215,7 +332,8 @@ public sealed partial class ListenPage : Page
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            grid.Children.Add(PortraitAvatar.Create(art, reciter.Name(loc.Language), 50, 25, activeRing: playingHere));
+            var avatar = PortraitAvatar.Create(art, reciter.Name(loc.Language), 50, 25, activeRing: playingHere);
+            grid.Children.Add(avatar);
 
             var txt = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 4 };
             var nameRow = new Grid { ColumnSpacing = 6 };
@@ -237,15 +355,17 @@ public sealed partial class ListenPage : Page
             string badge = !string.IsNullOrEmpty(reciter.Riwayah) && !reciter.Riwayah.Contains("حفص")
                 ? reciter.Riwayah
                 : reciter.StyleName(loc.Language) ?? loc["listen_filter_murattal"];
-            txt.Children.Add(Kit.Pill(badge, activeHere ? "SirajPrimarySoftBrush" : "SirajGlassPillBrush",
-                activeHere ? "SirajPrimaryBrush" : "SirajOnSurfaceVariantBrush"));
+            var pill = Kit.Pill(badge, activeHere ? "SirajPrimarySoftBrush" : "SirajGlassPillBrush",
+                activeHere ? "SirajPrimaryBrush" : "SirajOnSurfaceVariantBrush");
+            txt.Children.Add(pill);
             Grid.SetColumn(txt, 1);
             grid.Children.Add(txt);
 
+            var playIcon = Kit.Icon(playingHere ? "pause" : "play", 16,
+                Kit.B(playingHere ? "SirajOnPrimaryBrush" : "SirajPrimaryBrush"));
             var play = new Button
             {
-                Content = Kit.Icon(playingHere ? "pause" : "play", 16,
-                    Kit.B(playingHere ? "SirajOnPrimaryBrush" : "SirajPrimaryBrush")),
+                Content = playIcon,
                 Width = 36, Height = 36, Padding = new Thickness(0), CornerRadius = new CornerRadius(18),
                 Background = Kit.B(playingHere ? "SirajPrimaryBrush" : "SirajPrimarySoftBrush"),
                 BorderThickness = new Thickness(0), VerticalAlignment = VerticalAlignment.Center,
@@ -253,8 +373,10 @@ public sealed partial class ListenPage : Page
             var r = reciter;
             play.Click += (_, _) =>
             {
-                if (activeHere) App.Media.TogglePlayPause();
-                else App.Media.PlayReciterSurah(r, 1);
+                if (App.Media.Kind == MediaKind.Listen && App.Media.CurrentTrack?.ReciterId == r.Id)
+                    App.Media.TogglePlayPause();
+                else
+                    App.Media.PlayReciterSurah(r, 1);
             };
             Grid.SetColumn(play, 2);
             grid.Children.Add(play);
@@ -267,15 +389,24 @@ public sealed partial class ListenPage : Page
             },
                 name: reciter.Name(loc.Language), padding: new Thickness(14, 12, 14, 12));
             if (activeHere) card.BorderBrush = Kit.B("SirajPrimaryBrush");
-            cards.Add(card);
+            _hubCards.Add(new HubCardParts(reciter.Id, avatar, nameRow, pill, (TextBlock)pill.Child, play, playIcon, card));
+            builtCount++;
+            if (builtCount >= reciters.Count) _listComplete = true;
+            return card;
         }
-        _hubListHost.Children.Add(Kit.Columns(310, 12, cards));
+
+        _hubListHost.Children.Add(Kit.ChunkedColumns(
+            310, 12, reciters, firstBatch: 18, batchSize: 18,
+            BuildReciterCard,
+            () => IsLoaded && _fillGen == gen,
+            DispatcherQueue));
     }
 
     private void ShowReciterDetail(Reciter reciter)
     {
         var loc = Loc.Current;
         _hubListHost = null;
+        _hubCards.Clear();
         var (root, body) = Kit.Page(reciter.Name(loc.Language), reciter.Riwayah ?? loc["listen_riwayah"], 980,
             back: () =>
             {
@@ -290,7 +421,8 @@ public sealed partial class ListenPage : Page
         hero.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         hero.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        hero.Children.Add(PortraitAvatar.Create(art, reciter.Name(loc.Language), 96, 26, activeRing: playingReciter));
+        _reciterHeroAvatar = PortraitAvatar.Create(art, reciter.Name(loc.Language), 96, 26, activeRing: playingReciter);
+        hero.Children.Add(_reciterHeroAvatar);
 
         var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 8 };
         info.Children.Add(Kit.Text(reciter.Name(loc.Language), "SirajTitle", 24, bold: true));
@@ -329,10 +461,13 @@ public sealed partial class ListenPage : Page
     private void FillReciterSurahs(Reciter reciter)
     {
         if (_surahListHost == null) return;
+        int gen = ++_surahGen;
         _surahListHost.Children.Clear();
+        _surahCards.Clear();
         var loc = Loc.Current;
         bool ready = App.Quran.Status == QuranService.State.Ready;
 
+        var matches = new List<(int Number, string Title, string Secondary)>(114);
         for (int n = 1; n <= 114; n++)
         {
             string title = MediaHubService.SurahTitle(n, loc.Language);
@@ -344,49 +479,90 @@ public sealed partial class ListenPage : Page
                              n.ToString().Contains(_surahQuery.Trim());
                 if (!match) continue;
             }
+            matches.Add((n, title, secondary));
+        }
 
-            bool isThis = App.Media.Kind == MediaKind.Listen &&
-                          App.Media.CurrentTrack?.ReciterId == reciter.Id &&
-                          App.Media.CurrentTrack?.SurahNumber == n;
-            bool playingThis = isThis && App.Media.IsPlaying;
-
-            var row = new Grid { ColumnSpacing = 14 };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var num = new Border
+        void AppendRange(int from, int to)
+        {
+            if (_surahListHost == null) return;
+            for (int i = from; i < to; i++)
             {
-                Width = 36, Height = 36, CornerRadius = new CornerRadius(11),
-                Background = Kit.B(isThis ? "SirajPrimaryBrush" : "SirajPrimarySoftBrush"),
-                Child = Kit.Text(loc.Number(n), "SirajCaption", 12.5, bold: true,
-                    brush: Kit.B(isThis ? "SirajOnPrimaryBrush" : "SirajPrimaryBrush")),
-            };
-            ((TextBlock)num.Child).HorizontalAlignment = HorizontalAlignment.Center;
-            ((TextBlock)num.Child).VerticalAlignment = VerticalAlignment.Center;
-            row.Children.Add(num);
+                var (n, title, secondary) = matches[i];
+                bool isThis = App.Media.Kind == MediaKind.Listen &&
+                              App.Media.CurrentTrack?.ReciterId == reciter.Id &&
+                              App.Media.CurrentTrack?.SurahNumber == n;
+                bool playingThis = isThis && App.Media.IsPlaying;
 
-            var txt = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
-            txt.Children.Add(Kit.Text(title, "SirajHeading", 15, bold: true,
-                brush: Kit.B(isThis ? "SirajPrimaryBrush" : "SirajOnSurfaceBrush")));
-            if (!string.IsNullOrEmpty(secondary)) txt.Children.Add(Kit.Text(secondary, "SirajCaption", 12.5));
-            Grid.SetColumn(txt, 1);
-            row.Children.Add(txt);
+                var row = new Grid { ColumnSpacing = 14 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var trailing = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-            if (playingThis) trailing.Children.Add(new EqualizerBars(14) { IsActive = true });
-            trailing.Children.Add(Kit.Icon(playingThis ? "pause" : "play", 17, Kit.B("SirajPrimaryBrush")));
-            Grid.SetColumn(trailing, 2);
-            row.Children.Add(trailing);
+                var numText = Kit.Text(loc.Number(n), "SirajCaption", 12.5, bold: true,
+                    brush: Kit.B(isThis ? "SirajOnPrimaryBrush" : "SirajPrimaryBrush"));
+                numText.HorizontalAlignment = HorizontalAlignment.Center;
+                numText.VerticalAlignment = VerticalAlignment.Center;
+                var num = new Border
+                {
+                    Width = 36, Height = 36, CornerRadius = new CornerRadius(11),
+                    Background = Kit.B(isThis ? "SirajPrimaryBrush" : "SirajPrimarySoftBrush"),
+                    Child = numText,
+                };
+                row.Children.Add(num);
 
-            int surahNum = n;
-            var card = Kit.CardButton(row, () =>
+                var txt = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
+                var titleTb = Kit.Text(title, "SirajHeading", 15, bold: true,
+                    brush: Kit.B(isThis ? "SirajPrimaryBrush" : "SirajOnSurfaceBrush"));
+                txt.Children.Add(titleTb);
+                if (!string.IsNullOrEmpty(secondary)) txt.Children.Add(Kit.Text(secondary, "SirajCaption", 12.5));
+                Grid.SetColumn(txt, 1);
+                row.Children.Add(txt);
+
+                var trailing = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+                if (playingThis) trailing.Children.Add(new EqualizerBars(14) { IsActive = true });
+                var trailingIcon = Kit.Icon(playingThis ? "pause" : "play", 17, Kit.B("SirajPrimaryBrush"));
+                trailing.Children.Add(trailingIcon);
+                Grid.SetColumn(trailing, 2);
+                row.Children.Add(trailing);
+
+                int surahNum = n;
+                var card = Kit.CardButton(row, () =>
+                {
+                    if (App.Media.Kind == MediaKind.Listen &&
+                        App.Media.CurrentTrack?.ReciterId == reciter.Id &&
+                        App.Media.CurrentTrack?.SurahNumber == surahNum)
+                    {
+                        App.Media.TogglePlayPause();
+                    }
+                    else
+                    {
+                        App.Media.PlayReciterSurah(reciter, surahNum);
+                    }
+                }, name: title, padding: new Thickness(14, 10, 16, 10));
+                if (isThis) card.BorderBrush = Kit.B("SirajPrimaryBrush");
+                _surahCards.Add(new SurahCardParts(surahNum, num, numText, titleTb, trailing, trailingIcon, card));
+                _surahListHost.Children.Add(card);
+            }
+        }
+
+        int initial = Math.Min(20, matches.Count);
+        _listComplete = initial >= matches.Count;
+        AppendRange(0, initial);
+        if (initial < matches.Count)
+        {
+            int next = initial;
+            void Pump()
             {
-                if (isThis) App.Media.TogglePlayPause();
-                else App.Media.PlayReciterSurah(reciter, surahNum);
-            }, name: title, padding: new Thickness(14, 10, 16, 10));
-            if (isThis) card.BorderBrush = Kit.B("SirajPrimaryBrush");
-            _surahListHost.Children.Add(card);
+                if (!IsLoaded || _surahGen != gen || _selectedReciter?.Id != reciter.Id) return;
+                int end = Math.Min(next + 24, matches.Count);
+                AppendRange(next, end);
+                next = end;
+                if (next < matches.Count)
+                    DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Pump);
+                else
+                    _listComplete = true;
+            }
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Pump);
         }
     }
 

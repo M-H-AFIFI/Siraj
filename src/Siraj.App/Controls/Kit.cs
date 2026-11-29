@@ -488,6 +488,84 @@ internal static class Kit
         return grid;
     }
 
+    public static Grid ChunkedColumns<T>(
+        double minWidth,
+        double spacing,
+        IReadOnlyList<T> items,
+        int firstBatch,
+        int batchSize,
+        Func<T, UIElement> build,
+        Func<bool> alive,
+        Microsoft.UI.Dispatching.DispatcherQueue queue)
+    {
+        var grid = new Grid { ColumnSpacing = spacing, RowSpacing = spacing };
+        int lastColumns = -1;
+
+        void Relayout(double width)
+        {
+            if (width <= 0) return;
+            int columns = Math.Max(1, (int)((width + spacing) / (minWidth + spacing)));
+            if (columns == lastColumns) return;
+            lastColumns = columns;
+            grid.ColumnDefinitions.Clear();
+            grid.RowDefinitions.Clear();
+            for (int c = 0; c < columns; c++)
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            int count = grid.Children.Count;
+            int rows = (count + columns - 1) / columns;
+            for (int r = 0; r < rows; r++)
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            for (int i = 0; i < count; i++)
+            {
+                if (grid.Children[i] is FrameworkElement fe)
+                {
+                    Grid.SetColumn(fe, i % columns);
+                    Grid.SetRow(fe, i / columns);
+                }
+            }
+        }
+
+        void AppendRange(int from, int to)
+        {
+            int cols = Math.Max(1, lastColumns);
+            int neededRows = (to + cols - 1) / cols;
+            while (grid.RowDefinitions.Count < neededRows)
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            for (int i = from; i < to; i++)
+            {
+                var el = build(items[i]);
+                if (el is FrameworkElement fe)
+                {
+                    Grid.SetColumn(fe, i % cols);
+                    Grid.SetRow(fe, i / cols);
+                }
+                grid.Children.Add(el);
+            }
+        }
+
+        Relayout(minWidth * 2 + spacing);
+        int initial = Math.Min(firstBatch, items.Count);
+        AppendRange(0, initial);
+        grid.SizeChanged += (_, e) => Relayout(e.NewSize.Width);
+
+        if (initial < items.Count)
+        {
+            int next = initial;
+            void Pump()
+            {
+                if (!alive()) return;
+                int end = Math.Min(next + batchSize, items.Count);
+                AppendRange(next, end);
+                next = end;
+                if (next < items.Count)
+                    queue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Pump);
+            }
+            queue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Pump);
+        }
+
+        return grid;
+    }
+
     public static async Task<bool> Confirm(XamlRoot root, string title, string message, string yes)
     {
         var loc = Loc.Current;

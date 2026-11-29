@@ -16,6 +16,9 @@ public sealed partial class RadioPage : Page
     private RadioFilter _filter = RadioFilter.All;
     private string _query = "";
     private readonly StackPanel _listHost = new() { Spacing = 14 };
+    private bool _subscribed;
+    private bool _unloaded;
+    private int _fillGen;
 
     public RadioPage()
     {
@@ -48,19 +51,34 @@ public sealed partial class RadioPage : Page
         body.Children.Add(_listHost);
 
         Content = root;
-        Loaded += (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        _unloaded = false;
+        if (!_subscribed)
         {
             App.Media.Changed += FillStations;
             App.Settings.Changed += OnSettings;
             App.Theme.Changed += FillStations;
-            FillStations();
-        };
-        Unloaded += (_, _) =>
+            _subscribed = true;
+        }
+        FillStations();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        _unloaded = true;
+        _fillGen++;
+        if (_subscribed)
         {
             App.Media.Changed -= FillStations;
             App.Settings.Changed -= OnSettings;
             App.Theme.Changed -= FillStations;
-        };
+            _subscribed = false;
+        }
     }
 
     private void OnSettings(Core.Settings.AppSettings old, Core.Settings.AppSettings updated)
@@ -71,6 +89,7 @@ public sealed partial class RadioPage : Page
     private void FillStations()
     {
         if (!IsLoaded) return;
+        int gen = ++_fillGen;
         _listHost.Children.Clear();
         var loc = Loc.Current;
         var pinnedIds = new HashSet<string>(App.Settings.Current.PinnedRadioIds ?? []);
@@ -106,17 +125,20 @@ public sealed partial class RadioPage : Page
             if (broadcasts.Count > 0)
             {
                 _listHost.Children.Add(Ui.SectionWithIcon(loc["radio_section_broadcasts"], "crescent_star"));
-                _listHost.Children.Add(Kit.Columns(330, 12, broadcasts.Select(s => StationCard(s, false)).ToList()));
+                _listHost.Children.Add(Kit.ChunkedColumns(330, 12, broadcasts, 18, 18,
+                    s => StationCard(s, false), () => !_unloaded && _fillGen == gen, DispatcherQueue));
             }
             if (channels.Count > 0)
             {
                 _listHost.Children.Add(Ui.SectionWithIcon(loc["radio_section_channels"], "quick_listen"));
-                _listHost.Children.Add(Kit.Columns(330, 12, channels.Select(s => StationCard(s, false)).ToList()));
+                _listHost.Children.Add(Kit.ChunkedColumns(330, 12, channels, 18, 18,
+                    s => StationCard(s, false), () => !_unloaded && _fillGen == gen, DispatcherQueue));
             }
         }
         else if (unpinned.Count > 0)
         {
-            _listHost.Children.Add(Kit.Columns(330, 12, unpinned.Select(s => StationCard(s, false)).ToList()));
+            _listHost.Children.Add(Kit.ChunkedColumns(330, 12, unpinned, 18, 18,
+                s => StationCard(s, false), () => !_unloaded && _fillGen == gen, DispatcherQueue));
         }
     }
 

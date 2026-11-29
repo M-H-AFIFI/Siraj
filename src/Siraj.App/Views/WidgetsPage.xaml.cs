@@ -20,6 +20,9 @@ public sealed partial class WidgetsPage : Page
     private Slider? _posSlider;
     private TextBlock? _posPctLabel;
     private bool _syncingPos;
+    private bool _subscribed;
+    private bool _pumpingGallery;
+    private int _galleryNextIndex;
 
     public WidgetsPage()
     {
@@ -39,14 +42,23 @@ public sealed partial class WidgetsPage : Page
 
     private void OnPageLoaded(object sender, RoutedEventArgs e)
     {
-        App.Widgets.Changed += BuildPlaced;
-        App.Settings.Changed += OnSettingsChanged;
+        if (!_subscribed)
+        {
+            App.Widgets.Changed += BuildPlaced;
+            App.Settings.Changed += OnSettingsChanged;
+            _subscribed = true;
+        }
+        ScheduleGalleryPump();
     }
 
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
     {
-        App.Widgets.Changed -= BuildPlaced;
-        App.Settings.Changed -= OnSettingsChanged;
+        if (_subscribed)
+        {
+            App.Widgets.Changed -= BuildPlaced;
+            App.Settings.Changed -= OnSettingsChanged;
+            _subscribed = false;
+        }
     }
 
     private void OnSettingsChanged(AppSettings old, AppSettings updated)
@@ -481,55 +493,82 @@ public sealed partial class WidgetsPage : Page
 
     private void BuildGallery()
     {
+        Gallery.Children.Clear();
+        _galleryNextIndex = 0;
+        int initial = Math.Min(3, WidgetFaces.All.Length);
+        for (int i = 0; i < initial; i++)
+            Gallery.Children.Add(BuildGalleryCard(WidgetFaces.All[i]));
+        _galleryNextIndex = initial;
+        ScheduleGalleryPump();
+    }
+
+    private void ScheduleGalleryPump()
+    {
+        if (_pumpingGallery || _galleryNextIndex >= WidgetFaces.All.Length) return;
+        _pumpingGallery = true;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PumpGallery);
+    }
+
+    private void PumpGallery()
+    {
+        _pumpingGallery = false;
+        if (!IsLoaded || _galleryNextIndex >= WidgetFaces.All.Length) return;
+        int end = Math.Min(_galleryNextIndex + 2, WidgetFaces.All.Length);
+        for (int i = _galleryNextIndex; i < end; i++)
+            Gallery.Children.Add(BuildGalleryCard(WidgetFaces.All[i]));
+        _galleryNextIndex = end;
+        if (_galleryNextIndex < WidgetFaces.All.Length)
+            ScheduleGalleryPump();
+    }
+
+    private static Border BuildGalleryCard(WidgetFace face)
+    {
         var loc = Loc.Current;
-        foreach (var face in WidgetFaces.All)
+        var config = new WidgetConfig { Face = face.Id, Background = face.Dress };
+        var preview = new WidgetView(config, live: false);
+        var stage = Stage();
+        stage.Children.Add(new Viewbox
         {
-            var config = new WidgetConfig { Face = face.Id, Background = face.Dress };
-            var preview = new WidgetView(config, live: false);
-            var stage = Stage();
-            stage.Children.Add(new Viewbox
-            {
-                Child = preview, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
-                Margin = new Thickness(20), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            });
+            Child = preview, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
+            Margin = new Thickness(20), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        });
 
-            var dresses = Ui.Segments(Dresses.Select(d => (d.Value, loc[d.Key])).ToList(), config.Background, value =>
-            {
-                config = config with { Background = value };
-                preview.Apply(config);
-            });
-            var backgrounds = new ScrollViewer
-            {
-                Content = dresses, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollMode = ScrollMode.Auto,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            };
-            var add = Ui.Button(loc["win_widget_add"], () => App.Widgets.Add(face.Id, config.Background), primary: true);
-            add.HorizontalAlignment = HorizontalAlignment.Stretch;
-            add.Margin = new Thickness(0, 4, 0, 0);
+        var dresses = Ui.Segments(Dresses.Select(d => (d.Value, loc[d.Key])).ToList(), config.Background, value =>
+        {
+            config = config with { Background = value };
+            preview.Apply(config);
+        });
+        var backgrounds = new ScrollViewer
+        {
+            Content = dresses, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollMode = ScrollMode.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
+        var add = Ui.Button(loc["win_widget_add"], () => App.Widgets.Add(face.Id, config.Background), primary: true);
+        add.HorizontalAlignment = HorizontalAlignment.Stretch;
+        add.Margin = new Thickness(0, 4, 0, 0);
 
-            var desc = Ui.Text(loc[face.DescriptionKey], "SirajCaption");
-            desc.MaxLines = 3;
-            var layout = new Grid { RowSpacing = 6 };
-            foreach (var h in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto })
-                layout.RowDefinitions.Add(new RowDefinition { Height = h });
-            var title = Ui.Text(loc[face.TitleKey], "SirajHeading");
-            title.Margin = new Thickness(2, 6, 0, 0);
-            desc.Margin = new Thickness(2, 0, 0, 0);
-            Grid.SetRow(title, 1);
-            Grid.SetRow(desc, 2);
-            Grid.SetRow(backgrounds, 3);
-            Grid.SetRow(add, 4);
-            layout.Children.Add(stage);
-            layout.Children.Add(title);
-            layout.Children.Add(desc);
-            layout.Children.Add(backgrounds);
-            layout.Children.Add(add);
-            Gallery.Children.Add(new Border
-            {
-                Style = (Style)Application.Current.Resources["SirajCard"], Padding = new Thickness(12), Margin = new Thickness(0, 0, 12, 12),
-                Child = layout,
-            });
-        }
+        var desc = Ui.Text(loc[face.DescriptionKey], "SirajCaption");
+        desc.MaxLines = 3;
+        var layout = new Grid { RowSpacing = 6 };
+        foreach (var h in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto })
+            layout.RowDefinitions.Add(new RowDefinition { Height = h });
+        var title = Ui.Text(loc[face.TitleKey], "SirajHeading");
+        title.Margin = new Thickness(2, 6, 0, 0);
+        desc.Margin = new Thickness(2, 0, 0, 0);
+        Grid.SetRow(title, 1);
+        Grid.SetRow(desc, 2);
+        Grid.SetRow(backgrounds, 3);
+        Grid.SetRow(add, 4);
+        layout.Children.Add(stage);
+        layout.Children.Add(title);
+        layout.Children.Add(desc);
+        layout.Children.Add(backgrounds);
+        layout.Children.Add(add);
+        return new Border
+        {
+            Style = (Style)Application.Current.Resources["SirajCard"], Padding = new Thickness(12), Margin = new Thickness(0, 0, 12, 12),
+            Child = layout,
+        };
     }
 
     private static Grid Stage()

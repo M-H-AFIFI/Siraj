@@ -14,6 +14,7 @@ public sealed partial class SetupPage : Page
     private const int Steps = 6;
     private int _step;
     private bool _addWidget = true;
+    private bool _subscribed;
     private TextBlock? _placeStatus;
 
     public SetupPage()
@@ -22,13 +23,28 @@ public sealed partial class SetupPage : Page
         Kit.Lift(BackButton);
         Kit.Lift(NextButton);
         ProgressTrack.SizeChanged += (_, _) => UpdateProgress(animate: false);
-        Loaded += (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+        Show(0);
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!_subscribed)
         {
             App.Settings.Changed += OnSettings;
-            UpdateProgress(animate: false);
-        };
-        Unloaded += (_, _) => App.Settings.Changed -= OnSettings;
-        Show(0);
+            _subscribed = true;
+        }
+        UpdateProgress(animate: false);
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_subscribed)
+        {
+            App.Settings.Changed -= OnSettings;
+            _subscribed = false;
+        }
     }
 
     private static AppSettings S => App.Settings.Current;

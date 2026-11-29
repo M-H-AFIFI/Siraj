@@ -33,6 +33,8 @@ public sealed partial class AdhanAlertWindow : Window
     private DispatcherQueueTimer? _closeTimer;
     private bool _sounding = true;
     private bool _closing;
+    private bool _subscribed;
+    private bool _skyRemoved;
     private float _centerpieceY = 175f;
 
     public static void ShowFor(PrayerType prayer, DateTimeOffset time)
@@ -112,14 +114,23 @@ public sealed partial class AdhanAlertWindow : Window
         Root.Loaded += OnLoaded;
         Root.SizeChanged += (_, _) => UpdateCenterpieceAnchor();
         App.Adhan.PlayingChanged += OnPlayingChanged;
+        _subscribed = true;
         Closed += (_, _) =>
         {
-            App.Adhan.PlayingChanged -= OnPlayingChanged;
+            if (_subscribed)
+            {
+                App.Adhan.PlayingChanged -= OnPlayingChanged;
+                _subscribed = false;
+            }
             _frames?.Stop();
             _frames = null;
             _closeTimer?.Stop();
             _closeTimer = null;
-            Sky.RemoveFromVisualTree();
+            if (!_skyRemoved)
+            {
+                _skyRemoved = true;
+                Sky.RemoveFromVisualTree();
+            }
         };
     }
 

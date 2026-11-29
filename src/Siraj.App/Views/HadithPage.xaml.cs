@@ -14,11 +14,19 @@ public sealed partial class HadithPage : Page
     private string _query = "";
     private string? _category;
     private int _selected;
+    private bool _unloaded;
+    private int _fillGen;
     private readonly Dictionary<int, Button> _buttons = [];
 
     public HadithPage()
     {
         InitializeComponent();
+        Loaded += (_, _) => _unloaded = false;
+        Unloaded += (_, _) =>
+        {
+            _unloaded = true;
+            _fillGen++;
+        };
         var loc = Loc.Current;
         var header = new StackPanel { Spacing = 12 };
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 0, 4, 0) };
@@ -58,6 +66,7 @@ public sealed partial class HadithPage : Page
 
     private void Fill()
     {
+        int gen = ++_fillGen;
         var loc = Loc.Current;
         _list.Children.Clear();
         var items = Hadiths.All.Where(h => (_category == null || h.CategoryEn == _category) && h.Matches(_query)).ToList();
@@ -70,7 +79,22 @@ public sealed partial class HadithPage : Page
             return;
         }
         _buttons.Clear();
-        foreach (var h in items) _list.Children.Add(Row(h));
+        int initial = Math.Min(14, items.Count);
+        for (int i = 0; i < initial; i++) _list.Children.Add(Row(items[i]));
+        if (initial < items.Count)
+        {
+            int next = initial;
+            void Pump()
+            {
+                if (_unloaded || _fillGen != gen) return;
+                int end = Math.Min(next + 16, items.Count);
+                for (int i = next; i < end; i++) _list.Children.Add(Row(items[i]));
+                next = end;
+                if (next < items.Count)
+                    DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Pump);
+            }
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Pump);
+        }
     }
 
     private Button Row(Hadith h)

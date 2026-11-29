@@ -19,18 +19,44 @@ public sealed partial class AdhkarPage : Page
     private StackPanel? _groupsHost;
     private StackPanel? _chaptersHost;
     private (string Key, string Title, string? Subtitle, IReadOnlyList<Dhikr> Items)? _open;
+    private bool _subscribed;
+    private bool _unloaded;
+    private int _chapterGen;
+    private int _setGen;
 
     public AdhkarPage()
     {
         InitializeComponent();
-        Loaded += (_, _) => App.Settings.Changed += OnSettings;
-        Unloaded += (_, _) => App.Settings.Changed -= OnSettings;
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
         if (PendingGroup is { } pending)
         {
             PendingGroup = null;
             OpenGroup(pending);
         }
         else ShowHub();
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        _unloaded = false;
+        if (!_subscribed)
+        {
+            App.Settings.Changed += OnSettings;
+            _subscribed = true;
+        }
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        _unloaded = true;
+        _chapterGen++;
+        _setGen++;
+        if (_subscribed)
+        {
+            App.Settings.Changed -= OnSettings;
+            _subscribed = false;
+        }
     }
 
     private void OnSettings(Core.Settings.AppSettings old, Core.Settings.AppSettings updated) => DispatcherQueue.TryEnqueue(() =>
@@ -227,6 +253,7 @@ public sealed partial class AdhkarPage : Page
     private void FillChapters()
     {
         if (_chaptersHost == null) return;
+        int gen = ++_chapterGen;
         var loc = Loc.Current;
         _chaptersHost.Children.Clear();
         var chapters = AdhkarBook.Chapters.Where(c => _tab.Shows(c.Title) && AdhkarBook.ChapterMatches(c.Title, _query)).ToList();
@@ -242,7 +269,11 @@ public sealed partial class AdhkarPage : Page
             _chaptersHost.Children.Add(empty);
             return;
         }
-        _chaptersHost.Children.Add(Kit.Columns(330, 10, chapters.Select(c => (UIElement)ChapterRow(c)).ToList()));
+        _chaptersHost.Children.Add(Kit.ChunkedColumns(
+            330, 10, chapters, firstBatch: 18, batchSize: 24,
+            c => ChapterRow(c),
+            () => !_unloaded && _open == null && _chapterGen == gen,
+            DispatcherQueue));
     }
 
     private Button ChapterRow(AdhkarChapter chapter)
@@ -285,6 +316,8 @@ public sealed partial class AdhkarPage : Page
 
     private void ShowSet(string key, string title, string? subtitle, IReadOnlyList<Dhikr> items)
     {
+        int gen = ++_setGen;
+        _chapterGen++;
         _open = (key, title, subtitle, items);
         var loc = Loc.Current;
         var settings = App.Settings.Current;
@@ -343,36 +376,43 @@ public sealed partial class AdhkarPage : Page
         }
 
         column.Children.Add(Kit.Text(loc["adhkar_tap_hint"], "SirajCaption"));
-        var cards = new List<Button>();
+        var cards = new List<Button>(items.Count);
         var scroller = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        for (int i = 0; i < items.Count; i++)
-        {
-            var dhikr = items[i];
-            int index = i;
-            var card = DhikrCard(dhikr, index + 1, settings, out var refresh);
-            refresh(counts.GetValueOrDefault(dhikr.Id));
-            card.Click += (_, _) =>
-            {
-                int count = counts.GetValueOrDefault(dhikr.Id);
-                // Single-count dhikr toggles off on a second click; multi-count stays at target.
-                int next = count >= dhikr.Count ? (dhikr.Count == 1 ? 0 : count) : count + 1;
-                if (next == count) return;
-                counts[dhikr.Id] = next;
-                App.Journal.SetAdhkarCount(key, Today, dhikr.Id, next);
-                refresh(next);
-                Kit.Pulse(card, 1.015f);
-                UpdateProgress();
-                if (next >= dhikr.Count)
-                {
-                    // Scroll to the next incomplete dhikr.
-                    var after = cards.Skip(index + 1).Zip(items.Skip(index + 1)).FirstOrDefault(p => counts.GetValueOrDefault(p.Second.Id) < p.Second.Count);
-                    after.First?.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Kit.Motion, VerticalAlignmentRatio = 0.25 });
-                }
-            };
-            cards.Add(card);
-            body.Children.Add(card);
-        }
         body.Children.Add(doneCard);
+
+        void AppendRange(int from, int to)
+        {
+            for (int i = from; i < to; i++)
+            {
+                var dhikr = items[i];
+                int index = i;
+                var card = DhikrCard(dhikr, index + 1, settings, out var refresh);
+                refresh(counts.GetValueOrDefault(dhikr.Id));
+                card.Click += (_, _) =>
+                {
+                    int count = counts.GetValueOrDefault(dhikr.Id);
+                    // Single-count dhikr toggles off on a second click; multi-count stays at target.
+                    int next = count >= dhikr.Count ? (dhikr.Count == 1 ? 0 : count) : count + 1;
+                    if (next == count) return;
+                    counts[dhikr.Id] = next;
+                    App.Journal.SetAdhkarCount(key, Today, dhikr.Id, next);
+                    refresh(next);
+                    Kit.Pulse(card, 1.015f);
+                    UpdateProgress();
+                    if (next >= dhikr.Count)
+                    {
+                        // Scroll to the next incomplete dhikr.
+                        var after = cards.Skip(index + 1).Zip(items.Skip(index + 1)).FirstOrDefault(p => counts.GetValueOrDefault(p.Second.Id) < p.Second.Count);
+                        after.First?.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Kit.Motion, VerticalAlignmentRatio = 0.25 });
+                    }
+                };
+                cards.Add(card);
+                body.Children.Insert(body.Children.Count - 1, card);
+            }
+        }
+
+        int initial = Math.Min(8, items.Count);
+        AppendRange(0, initial);
         UpdateProgress();
         column.Children.Add(body);
         scroller.Content = column;
@@ -380,6 +420,21 @@ public sealed partial class AdhkarPage : Page
         Host.Children.Clear();
         Host.Children.Add(scroller);
         if (animateIn) Kit.AnimatePageIn(scroller, PageTransitionKind.DrillIn, loc.IsRtl);
+
+        if (initial < items.Count)
+        {
+            int nextIdx = initial;
+            void PumpCards()
+            {
+                if (_unloaded || _setGen != gen) return;
+                int end = Math.Min(nextIdx + 10, items.Count);
+                AppendRange(nextIdx, end);
+                nextIdx = end;
+                if (nextIdx < items.Count)
+                    DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PumpCards);
+            }
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PumpCards);
+        }
     }
 
     private static Button Options()

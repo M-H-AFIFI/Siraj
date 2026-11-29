@@ -26,6 +26,11 @@ public sealed partial class TasbihPage : Page
         InitializeComponent();
         Build();
         Loaded += (_, _) => _counter?.Focus(FocusState.Programmatic);
+        Unloaded += (_, _) =>
+        {
+            _soundOff?.Stop();
+            ElementSoundPlayer.State = ElementSoundPlayerState.Off;
+        };
         KeyDown += OnKey;
     }
 
@@ -365,6 +370,12 @@ internal sealed class DispatcherQueueTimerHolder(Microsoft.UI.Dispatching.Dispat
         _timer.Tick -= OnTick;
         _timer.Tick += OnTick;
         _timer.Start();
+    }
+
+    public void Stop()
+    {
+        _action = null;
+        _timer.Stop();
     }
 
     private void OnTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)

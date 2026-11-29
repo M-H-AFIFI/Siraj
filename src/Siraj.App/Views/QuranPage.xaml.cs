@@ -16,10 +16,15 @@ public sealed partial class QuranPage : Page
 {
     private enum IndexTab { Surahs, Juz, Bookmarks }
 
+    private static readonly FontFamily MushafSearchFont = new("ms-appx:///Assets/Quran/quran_digitalkhatt_v2.otf#DigitalKhatt New Madina");
+
     private IndexTab _tab = IndexTab.Surahs;
     private CancellationTokenSource? _search;
     private bool _loaded;
+    private bool _subscribed;
     private bool _warming;
+    private bool _tabComplete = true;
+    private int _tabGen;
     private string _builtKey = "";
     private bool _tabsBuilt;
 
@@ -57,10 +62,14 @@ public sealed partial class QuranPage : Page
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        App.Quran.Changed += OnQuranChanged;
-        App.Settings.Changed += OnSettingsChanged;
-        App.Journal.Changed += OnJournalChanged;
-        App.Theme.Changed += OnThemeChanged;
+        if (!_subscribed)
+        {
+            App.Quran.Changed += OnQuranChanged;
+            App.Settings.Changed += OnSettingsChanged;
+            App.Journal.Changed += OnJournalChanged;
+            App.Theme.Changed += OnThemeChanged;
+            _subscribed = true;
+        }
         _loaded = true;
         if (!_tabsBuilt)
         {
@@ -68,18 +77,25 @@ public sealed partial class QuranPage : Page
             _tabsBuilt = true;
         }
         string key = CurrentKey();
-        if (key != _builtKey || App.Quran.Status != QuranService.State.Ready)
+        if (key != _builtKey || !_tabComplete || App.Quran.Status != QuranService.State.Ready)
             Refresh();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         _loaded = false;
+        _tabGen++;
         _search?.Cancel();
-        App.Quran.Changed -= OnQuranChanged;
-        App.Settings.Changed -= OnSettingsChanged;
-        App.Journal.Changed -= OnJournalChanged;
-        App.Theme.Changed -= OnThemeChanged;
+        _search?.Dispose();
+        _search = null;
+        if (_subscribed)
+        {
+            App.Quran.Changed -= OnQuranChanged;
+            App.Settings.Changed -= OnSettingsChanged;
+            App.Journal.Changed -= OnJournalChanged;
+            App.Theme.Changed -= OnThemeChanged;
+            _subscribed = false;
+        }
     }
 
     private void OnQuranChanged() => DispatcherQueue.TryEnqueue(() =>
@@ -341,13 +357,31 @@ public sealed partial class QuranPage : Page
     private void ShowTab()
     {
         if (App.Quran.Status != QuranService.State.Ready) return;
+        int gen = ++_tabGen;
         List.Items.Clear();
         if (_tab == IndexTab.Juz)
         {
-            foreach (var row in JuzRows()) List.Items.Add(row);
+            const int total = 30;
+            const int first = 12;
+            _tabComplete = false;
+            for (int j = 1; j <= first; j++) List.Items.Add(JuzRow(j));
+            int next = first + 1;
+            void PumpJuz()
+            {
+                if (!_loaded || _tabGen != gen) return;
+                int end = Math.Min(next + 10, total + 1);
+                for (int j = next; j < end; j++) List.Items.Add(JuzRow(j));
+                next = end;
+                if (next <= total)
+                    DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PumpJuz);
+                else
+                    _tabComplete = true;
+            }
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PumpJuz);
         }
         else if (_tab == IndexTab.Bookmarks)
         {
+            _tabComplete = true;
             var rows = BookmarkRows().ToList();
             if (rows.Count == 0)
             {
@@ -357,7 +391,28 @@ public sealed partial class QuranPage : Page
         }
         else
         {
-            foreach (var row in SurahRows(App.Quran.Database.Surahs())) List.Items.Add(row);
+            var surahs = App.Quran.Database.Surahs();
+            int initial = Math.Min(16, surahs.Count);
+            _tabComplete = initial >= surahs.Count;
+            for (int i = 0; i < initial; i++)
+                List.Items.Add(SurahRow(surahs[i]));
+            if (initial < surahs.Count)
+            {
+                int next = initial;
+                void PumpSurahs()
+                {
+                    if (!_loaded || _tabGen != gen) return;
+                    int end = Math.Min(next + 24, surahs.Count);
+                    for (int i = next; i < end; i++)
+                        List.Items.Add(SurahRow(surahs[i]));
+                    next = end;
+                    if (next < surahs.Count)
+                        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PumpSurahs);
+                    else
+                        _tabComplete = true;
+                }
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PumpSurahs);
+            }
         }
     }
 
@@ -439,39 +494,38 @@ public sealed partial class QuranPage : Page
         return grid;
     }
 
-    private static IEnumerable<Border> SurahRows(IEnumerable<Surah> surahs)
+    private static IEnumerable<Border> SurahRows(IEnumerable<Surah> surahs) => surahs.Select(SurahRow);
+
+    private static Border SurahRow(Surah s)
     {
         var loc = Loc.Current;
         var db = App.Quran.Database;
-        foreach (var s in surahs)
+        string kind = loc[s.IsMeccan ? "quran_polish_meccan" : "quran_polish_medinan"];
+        string ayahs = loc.Format("quran_index_ayah_count", loc.Number(s.AyahCount));
+        int page = db.PageOf(s.Number, 1);
+        string pageText = loc.Format("quran_index_page_short", loc.Number(page));
+
+        var title = loc.IsRtl ? ArabicName(s.Name, 21) : Ui.Text(s.EnglishName, "SirajHeading");
+        var detail = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        detail.Children.Add(Revelation(kind, s.IsMeccan));
+        var where = Ui.Text(pageText, "SirajCaption");
+        where.VerticalAlignment = VerticalAlignment.Center;
+        detail.Children.Add(where);
+
+        var end = new StackPanel { Spacing = 1 };
+        if (!loc.IsRtl)
         {
-            string kind = loc[s.IsMeccan ? "quran_polish_meccan" : "quran_polish_medinan"];
-            string ayahs = loc.Format("quran_index_ayah_count", loc.Number(s.AyahCount));
-            int page = db.PageOf(s.Number, 1);
-            string pageText = loc.Format("quran_index_page_short", loc.Number(page));
-
-            var title = loc.IsRtl ? ArabicName(s.Name, 21) : Ui.Text(s.EnglishName, "SirajHeading");
-            var detail = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            detail.Children.Add(Revelation(kind, s.IsMeccan));
-            var where = Ui.Text(pageText, "SirajCaption");
-            where.VerticalAlignment = VerticalAlignment.Center;
-            detail.Children.Add(where);
-
-            var end = new StackPanel { Spacing = 1 };
-            if (!loc.IsRtl)
-            {
-                var arabic = ArabicName(s.Name, 21);
-                arabic.Foreground = Kit.B("SirajPrimaryBrush");
-                arabic.HorizontalAlignment = HorizontalAlignment.Right;
-                end.Children.Add(arabic);
-            }
-            var count = Ui.Text(ayahs, "SirajCaption");
-            count.HorizontalAlignment = HorizontalAlignment.Right;
-            end.Children.Add(count);
-
-            yield return Row(new ReaderArgs(page), [loc.IsRtl ? s.Name : s.EnglishName, kind, pageText, loc.IsRtl ? null : s.Name, ayahs],
-                Medallion(loc.Number(s.Number)), title, detail, end);
+            var arabic = ArabicName(s.Name, 21);
+            arabic.Foreground = Kit.B("SirajPrimaryBrush");
+            arabic.HorizontalAlignment = HorizontalAlignment.Right;
+            end.Children.Add(arabic);
         }
+        var count = Ui.Text(ayahs, "SirajCaption");
+        count.HorizontalAlignment = HorizontalAlignment.Right;
+        end.Children.Add(count);
+
+        return Row(new ReaderArgs(page), [loc.IsRtl ? s.Name : s.EnglishName, kind, pageText, loc.IsRtl ? null : s.Name, ayahs],
+            Medallion(loc.Number(s.Number)), title, detail, end);
     }
 
     private static IEnumerable<Border> JuzRows() => Enumerable.Range(1, 30).Select(JuzRow);
@@ -563,7 +617,7 @@ public sealed partial class QuranPage : Page
         var surah = db.Surah(hit.Ayah.Surah);
         var text = new TextBlock
         {
-            FontFamily = new FontFamily("ms-appx:///Assets/Quran/quran_digitalkhatt_v2.otf#DigitalKhatt New Madina"),
+            FontFamily = MushafSearchFont,
             FontSize = 22, TextWrapping = TextWrapping.Wrap, FlowDirection = FlowDirection.RightToLeft, LineHeight = 46,
             Foreground = Kit.B("SirajOnSurfaceBrush"),
         };
@@ -604,7 +658,10 @@ public sealed partial class QuranPage : Page
     private async Task Search(string query)
     {
         _search?.Cancel();
-        var cancel = (_search = new CancellationTokenSource()).Token;
+        _search?.Dispose();
+        var cts = new CancellationTokenSource();
+        _search = cts;
+        var cancel = cts.Token;
         if (string.IsNullOrWhiteSpace(query))
         {
             ShowTab();
@@ -612,13 +669,14 @@ public sealed partial class QuranPage : Page
         }
         var db = App.Quran.Database;
         await Task.Delay(180, cancel).ContinueWith(_ => { });
-        if (cancel.IsCancellationRequested) return;
+        if (cancel.IsCancellationRequested || !_loaded) return;
 
+        int gen = ++_tabGen;
         var rows = new List<UIElement>();
         var trimmed = Digits.ToWestern(query.Trim());
         if (int.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out int number))
         {
-            if (number is >= 1 and <= 114) rows.AddRange(SurahRows(new[] { db.Surah(number) }));
+            if (number is >= 1 and <= 114) rows.Add(SurahRow(db.Surah(number)));
             if (number is >= 1 and <= QuranDatabase.PageCount) rows.Add(PageRow(number));
         }
         else
@@ -628,9 +686,24 @@ public sealed partial class QuranPage : Page
             if (QuranQuery.Page(query) is int page) rows.Add(PageRow(page));
             if (rows.Count == 0) await FindWords(query, rows, cancel);
         }
-        if (cancel.IsCancellationRequested) return;
+        if (cancel.IsCancellationRequested || !_loaded || _tabGen != gen) return;
         List.Items.Clear();
-        foreach (var row in rows) List.Items.Add(row);
+        int initial = Math.Min(20, rows.Count);
+        for (int i = 0; i < initial; i++) List.Items.Add(rows[i]);
+        if (initial < rows.Count)
+        {
+            int next = initial;
+            void PumpResults()
+            {
+                if (cancel.IsCancellationRequested || !_loaded || _tabGen != gen) return;
+                int end = Math.Min(next + 25, rows.Count);
+                for (int i = next; i < end; i++) List.Items.Add(rows[i]);
+                next = end;
+                if (next < rows.Count)
+                    DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PumpResults);
+            }
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PumpResults);
+        }
     }
 
     private static async Task FindWords(string query, List<UIElement> rows, CancellationToken cancel)

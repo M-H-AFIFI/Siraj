@@ -15,6 +15,7 @@ public sealed partial class KhatmaPage : Page
     private int _chosenDays = 30;
     private bool _startFromLastRead;
     private bool _showAllDays;
+    private bool _subscribed;
 
     public KhatmaPage()
     {
@@ -23,17 +24,29 @@ public sealed partial class KhatmaPage : Page
             back: () => App.MainWindowInstance?.Navigate("quran"));
         _body = body;
         Content = root;
-        Loaded += (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!_subscribed)
         {
             App.Journal.Changed += Refresh;
             App.Theme.Changed += Refresh;
-            Refresh();
-        };
-        Unloaded += (_, _) =>
+            _subscribed = true;
+        }
+        Refresh();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_subscribed)
         {
             App.Journal.Changed -= Refresh;
             App.Theme.Changed -= Refresh;
-        };
+            _subscribed = false;
+        }
     }
 
     private void Refresh()

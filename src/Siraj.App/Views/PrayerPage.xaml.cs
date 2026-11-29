@@ -23,8 +23,10 @@ public sealed partial class PrayerPage : Page
         TextBlock Time, TextBlock Iqama, Button Bell, SirajVectorIcon BellIcon);
 
     private readonly Dictionary<PrayerType, RowParts> _rows = new();
+    private readonly Dictionary<PrayerType, (bool IsFocus, bool Past, uint PrimaryKey, bool IsDark)> _rowMarkState = new();
     private readonly MoonDisc _moon = new();
     private bool _entered;
+    private bool _subscribed;
     private string _lastDynamicKey = "";
 
     public PrayerPage()
@@ -42,36 +44,49 @@ public sealed partial class PrayerPage : Page
         BuildRows();
         MoonHost.Child = _moon;
 
-        Loaded += (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+        SizeChanged += (_, e) => Arrange(e.NewSize.Width);
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!_subscribed)
         {
             App.Clock.DayChanged += Refresh;
             App.Clock.Tick += RefreshMarks;
             App.Theme.Changed += OnThemeChanged;
             App.Settings.Changed += OnSettings;
             App.Quran.Changed += OnQuranChanged;
-            Refresh();
-            if (!_entered)
-            {
-                _entered = true;
-                Kit.PopIn(QuickActions, 0);
-                Kit.PopIn(PrimaryColumn, 1);
-                Kit.PopIn(Side, 2);
-            }
-        };
-        Unloaded += (_, _) =>
+            _subscribed = true;
+        }
+        Refresh();
+        if (!_entered)
+        {
+            _entered = true;
+            Kit.PopIn(QuickActions, 0);
+            Kit.PopIn(PrimaryColumn, 1);
+            Kit.PopIn(Side, 2);
+        }
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_subscribed)
         {
             App.Clock.DayChanged -= Refresh;
             App.Clock.Tick -= RefreshMarks;
             App.Theme.Changed -= OnThemeChanged;
             App.Settings.Changed -= OnSettings;
             App.Quran.Changed -= OnQuranChanged;
-        };
-        SizeChanged += (_, e) => Arrange(e.NewSize.Width);
+            _subscribed = false;
+        }
     }
 
     private void OnThemeChanged()
     {
         _lastDynamicKey = "";
+        _rowMarkState.Clear();
         Refresh();
     }
 
@@ -127,6 +142,7 @@ public sealed partial class PrayerPage : Page
     {
         Rows.Children.Clear();
         _rows.Clear();
+        _rowMarkState.Clear();
         foreach (var type in Enum.GetValues<PrayerType>())
         {
             var badgeContent = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
@@ -468,11 +484,16 @@ public sealed partial class PrayerPage : Page
         var focus = clock.Focus;
         var now = clock.Now;
         var scheme = App.Theme.Scheme;
+        uint primaryKey = (uint)(scheme.Primary.A << 24 | scheme.Primary.R << 16 | scheme.Primary.G << 8 | scheme.Primary.B);
         foreach (var (type, r) in _rows)
         {
             bool isFocus = focus?.Type == type;
             var prayer = clock.Day?.Times.FirstOrDefault(t => t.Type == type);
             bool past = prayer != null && !isFocus && prayer.Time < now && !(type == PrayerType.Fajr && prayer.Time.Date != now.Date);
+            var markKey = (isFocus, past, primaryKey, scheme.IsDark);
+            if (_rowMarkState.TryGetValue(type, out var prev) && prev == markKey)
+                continue;
+            _rowMarkState[type] = markKey;
 
             r.Row.Background = isFocus ? Kit.B("SirajPrimarySoftBrush") : new SolidColorBrush(Colors.Transparent);
             r.Row.BorderBrush = isFocus

@@ -69,6 +69,11 @@ public sealed record AppSettings
     public bool AutoCheckUpdates { get; set; } = true;
     public string? SkippedUpdateVersion { get; set; }
     public DateTimeOffset? LastUpdateCheckUtc { get; set; }
+    public int? WindowX { get; init; }
+    public int? WindowY { get; init; }
+    public int? WindowWidth { get; init; }
+    public int? WindowHeight { get; init; }
+    public bool WindowMaximized { get; init; }
     public List<WidgetConfig> Widgets { get; set; } = [];
     public TaskbarWidgetConfig TaskbarWidget { get; set; } = new();
 
@@ -202,7 +207,19 @@ public sealed class SettingsStore
     {
         var json = JsonSerializer.Serialize(settings, SettingsJson.Default.AppSettings);
         var temp = _path + ".tmp";
-        File.WriteAllText(temp, json);
-        File.Move(temp, _path, overwrite: true);
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                File.WriteAllText(temp, json);
+                File.Move(temp, _path, overwrite: true);
+                return;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (attempt == 2) return;
+                Thread.Sleep(25 * (attempt + 1));
+            }
+        }
     }
 }

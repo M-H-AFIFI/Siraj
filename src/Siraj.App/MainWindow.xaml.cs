@@ -37,6 +37,14 @@ public sealed partial class MainWindow : Window
     private string _page = "prayer";
     private bool _compact;
     private bool _pillVisible;
+    private bool _windowActive;
+    private bool _navigating;
+    private string _lastNavTarget = "";
+    private long _lastNavTick;
+    private RectInt32 _normalBounds;
+    private bool _hasNormalBounds;
+    private bool _wasMaximized;
+    private bool _placementSaved;
     private readonly Dictionary<string, (Button Btn, SirajVectorIcon Icon, TextBlock Label, EqualizerBars? Eq, NavSpec Spec, int PrimaryIndex)> _navButtons = new();
 
     public static bool IsActive { get; private set; }
@@ -45,6 +53,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Theme.UiCacheTrimmer.EnsureRegistered();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBar);
         AppWindow.SetIcon(AppPaths.Asset("Siraj.ico"));
@@ -73,6 +82,14 @@ public sealed partial class MainWindow : Window
             MiniPlayer.Opacity = open ? 0 : 1;
             MiniPlayer.IsHitTestVisible = !open;
         };
+        Root.KeyDown += (_, e) =>
+        {
+            if (e.Key == Windows.System.VirtualKey.Escape && FullPlayer.IsOpen)
+            {
+                FullPlayer.Close();
+                e.Handled = true;
+            }
+        };
 
         App.Theme.Register(Root);
         App.Theme.Changed += OnThemeChanged;
@@ -80,21 +97,43 @@ public sealed partial class MainWindow : Window
         App.Media.Changed += UpdateNavLiveIndicators;
         App.Updates.StateChanged += RefreshUpdateBanner;
         OnThemeChanged();
+        AppWindow.Changed += OnAppWindowChanged;
         AppWindow.Closing += OnClosing;
         Root.SizeChanged += (_, e) => UpdateCompact(e.NewSize.Width);
         Activated += (_, e) =>
         {
-            IsActive = e.WindowActivationState != WindowActivationState.Deactivated;
-            ActiveChanged?.Invoke();
+            _windowActive = e.WindowActivationState != WindowActivationState.Deactivated;
+            UpdateActiveState();
         };
         Closed += (_, _) =>
         {
+            SaveWindowPlacement();
+            AppWindow.Changed -= OnAppWindowChanged;
+            AppWindow.Closing -= OnClosing;
             App.Theme.Changed -= OnThemeChanged;
             App.Clock.DayChanged -= UpdateBrandSubtitle;
             App.Media.Changed -= UpdateNavLiveIndicators;
             App.Updates.StateChanged -= RefreshUpdateBanner;
+            App.Theme.Unregister(Root);
+            _windowActive = false;
             IsActive = false;
             ActiveChanged?.Invoke();
+
+            SkyCard.ReleaseAll(tearDownCanvas: true);
+            Backdrop.ReleaseSwapChain();
+            FullPlayer.ReleaseResources();
+            MiniPlayer.ReleaseResources();
+
+            ContentFrame.CacheSize = 0;
+            ContentFrame.Content = null;
+            ContentFrame.BackStack.Clear();
+            SetupFrame.Content = null;
+            UpdateBanner.Child = null;
+            NavList.Children.Clear();
+            FooterNavList.Children.Clear();
+            _navButtons.Clear();
+
+            Theme.UiCacheTrimmer.TrimAll();
         };
         Rebuild();
     }
@@ -116,14 +155,124 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private bool IsMinimized() =>
+        AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
+
+    private void UpdateActiveState()
+    {
+        bool next = _windowActive && !IsMinimized();
+        if (IsActive == next) return;
+        IsActive = next;
+        ActiveChanged?.Invoke();
+    }
+
+    private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            if (presenter.State == OverlappedPresenterState.Maximized)
+            {
+                _wasMaximized = true;
+            }
+            else if (presenter.State == OverlappedPresenterState.Restored)
+            {
+                _wasMaximized = false;
+                var pos = AppWindow.Position;
+                var sz = AppWindow.Size;
+                if (sz.Width >= 400 && sz.Height >= 360)
+                {
+                    _normalBounds = new RectInt32(pos.X, pos.Y, sz.Width, sz.Height);
+                    _hasNormalBounds = true;
+                }
+            }
+        }
+        if (args.DidPresenterChange || args.DidVisibilityChange)
+            UpdateActiveState();
+    }
+
     private void PlaceWindow()
     {
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         double scale = Win32.GetDpiForWindow(hwnd) / 96.0;
-        var area = Win32.WorkAreaOf(hwnd);
-        int areaW = area.Right - area.Left, areaH = area.Bottom - area.Top;
-        int w = (int)Math.Min(1240 * scale, areaW * 0.9), h = (int)Math.Min(840 * scale, areaH * 0.9);
-        AppWindow.MoveAndResize(new RectInt32(area.Left + (areaW - w) / 2, area.Top + (areaH - h) / 2, w, h));
+        if (scale <= 0) scale = 1.0;
+
+        var s = App.Settings.Current;
+        RectInt32 bounds;
+        if (s.WindowWidth is >= 400 && s.WindowHeight is >= 360)
+        {
+            int savedW = s.WindowWidth.Value;
+            int savedH = s.WindowHeight.Value;
+            int savedX = s.WindowX ?? 0;
+            int savedY = s.WindowY ?? 0;
+            var area = s.WindowX.HasValue && s.WindowY.HasValue
+                ? Win32.WorkAreaAt(savedX + savedW / 2, savedY + savedH / 2)
+                : Win32.WorkAreaOf(hwnd);
+            int areaW = Math.Max(640, area.Right - area.Left);
+            int areaH = Math.Max(580, area.Bottom - area.Top);
+            int minW = (int)Math.Round(640 * scale);
+            int minH = (int)Math.Round(580 * scale);
+            int w = Math.Clamp(savedW, Math.Min(minW, areaW), areaW);
+            int h = Math.Clamp(savedH, Math.Min(minH, areaH), areaH);
+            int x = s.WindowX.HasValue
+                ? Math.Clamp(savedX, area.Left, Math.Max(area.Left, area.Right - w))
+                : area.Left + (areaW - w) / 2;
+            int y = s.WindowY.HasValue
+                ? Math.Clamp(savedY, area.Top, Math.Max(area.Top, area.Bottom - h))
+                : area.Top + (areaH - h) / 2;
+            bounds = new RectInt32(x, y, w, h);
+        }
+        else
+        {
+            var area = Win32.WorkAreaOf(hwnd);
+            int areaW = area.Right - area.Left, areaH = area.Bottom - area.Top;
+            int w = (int)Math.Min(1240 * scale, areaW * 0.9), h = (int)Math.Min(840 * scale, areaH * 0.9);
+            bounds = new RectInt32(area.Left + (areaW - w) / 2, area.Top + (areaH - h) / 2, w, h);
+        }
+
+        _normalBounds = bounds;
+        _hasNormalBounds = true;
+        _wasMaximized = s.WindowMaximized;
+        AppWindow.MoveAndResize(bounds);
+        if (s.WindowMaximized && AppWindow.Presenter is OverlappedPresenter p)
+            p.Maximize();
+    }
+
+    private void SaveWindowPlacement()
+    {
+        if (_placementSaved) return;
+        _placementSaved = true;
+        bool maximized = _wasMaximized;
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            if (presenter.State == OverlappedPresenterState.Maximized)
+            {
+                maximized = true;
+            }
+            else if (presenter.State == OverlappedPresenterState.Restored)
+            {
+                maximized = false;
+                var pos = AppWindow.Position;
+                var sz = AppWindow.Size;
+                if (sz.Width >= 400 && sz.Height >= 360)
+                {
+                    _normalBounds = new RectInt32(pos.X, pos.Y, sz.Width, sz.Height);
+                    _hasNormalBounds = true;
+                }
+            }
+        }
+        if (!_hasNormalBounds) return;
+        var b = _normalBounds;
+        var cur = App.Settings.Current;
+        if (cur.WindowX == b.X && cur.WindowY == b.Y && cur.WindowWidth == b.Width && cur.WindowHeight == b.Height && cur.WindowMaximized == maximized)
+            return;
+        App.Settings.Update(s => s with
+        {
+            WindowX = b.X,
+            WindowY = b.Y,
+            WindowWidth = b.Width,
+            WindowHeight = b.Height,
+            WindowMaximized = maximized,
+        });
     }
 
     private void OnThemeChanged()
@@ -517,7 +666,16 @@ public sealed partial class MainWindow : Window
 
     internal void Navigate(string page, bool force = false, bool drillIn = false)
     {
-        if (!force && page == _page && ContentFrame.Content != null) return;
+        if (_navigating) return;
+        long nowTick = Environment.TickCount64;
+        if (!force && ContentFrame.Content != null)
+        {
+            if (page == _page) return;
+            if (page == _lastNavTarget && nowTick - _lastNavTick < 120) return;
+        }
+        _lastNavTarget = page;
+        _lastNavTick = nowTick;
+
         string prev = _page;
         bool hadContent = ContentFrame.Content != null;
         _page = page;
@@ -559,7 +717,15 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        ContentFrame.Navigate(target, null, new SuppressNavigationTransitionInfo());
+        _navigating = true;
+        try
+        {
+            ContentFrame.Navigate(target, null, new SuppressNavigationTransitionInfo());
+        }
+        finally
+        {
+            _navigating = false;
+        }
         if (kind != PageTransitionKind.None && ContentFrame.Content is UIElement nextPage)
             Kit.AnimatePageIn(nextPage, kind, Loc.Current.IsRtl);
 
@@ -570,14 +736,30 @@ public sealed partial class MainWindow : Window
 
     internal void OpenReader(ReaderArgs args)
     {
+        if (_navigating) return;
         if (App.Quran.Status != QuranService.State.Ready)
         {
             Navigate("quran", force: true);
             return;
         }
+        string readerKey = $"reader:{args.Page}:{args.Ayah?.Surah}:{args.Ayah?.Ayah}";
+        long nowTick = Environment.TickCount64;
+        if (_page == "reader" && readerKey == _lastNavTarget && nowTick - _lastNavTick < 160 && ContentFrame.Content != null)
+            return;
+        _lastNavTarget = readerKey;
+        _lastNavTick = nowTick;
+
         _page = "reader";
         UpdateNavVisuals(animatePill: true);
-        ContentFrame.Navigate(typeof(ReaderPage), args, new SuppressNavigationTransitionInfo());
+        _navigating = true;
+        try
+        {
+            ContentFrame.Navigate(typeof(ReaderPage), args, new SuppressNavigationTransitionInfo());
+        }
+        finally
+        {
+            _navigating = false;
+        }
         if (ContentFrame.Content is UIElement reader)
             Kit.AnimatePageIn(reader, PageTransitionKind.DrillIn, Loc.Current.IsRtl);
         Backdrop.Paused = true;
@@ -587,6 +769,7 @@ public sealed partial class MainWindow : Window
 
     private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        SaveWindowPlacement();
         if (!App.Settings.Current.CloseToTray)
         {
             args.Cancel = true;
