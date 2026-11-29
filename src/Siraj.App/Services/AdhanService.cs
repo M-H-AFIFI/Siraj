@@ -14,6 +14,7 @@ internal sealed class AdhanService : IDisposable
     private readonly HashSet<string> _fired = [];
     private IReadOnlyList<PlannedAlert> _plan = [];
     private MediaPlayer? _player;
+    private bool _disposed;
 
     public event Action<PrayerType?>? PlayingChanged;
 
@@ -31,6 +32,7 @@ internal sealed class AdhanService : IDisposable
 
     public void Replan()
     {
+        if (_disposed) return;
         var settings = App.Settings.Current;
         _plan = settings.Location == null ? [] : AlertPlanner.Plan(settings, settings.Location, DateTimeOffset.Now);
         // Prune expired alert keys from _fired.
@@ -40,16 +42,24 @@ internal sealed class AdhanService : IDisposable
 
     private void Arm()
     {
+        if (_disposed) return;
         var now = DateTimeOffset.Now;
         var next = _plan.FirstOrDefault(a => !_fired.Contains(a.Key));
         var wait = TimeSpan.FromMinutes(1);
         if (next != null && next.At - now < wait) wait = next.At - now;
         if (wait < TimeSpan.Zero) wait = TimeSpan.Zero;
-        _timer.Change(wait + TimeSpan.FromMilliseconds(30), Timeout.InfiniteTimeSpan);
+        try
+        {
+            _timer.Change(wait + TimeSpan.FromMilliseconds(30), Timeout.InfiniteTimeSpan);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     private void Check()
     {
+        if (_disposed) return;
         try
         {
             var now = DateTimeOffset.Now;
@@ -116,38 +126,52 @@ internal sealed class AdhanService : IDisposable
 
     public void Play(string path, AdhanVoice voice, PrayerType? prayer, string title)
     {
+        if (_disposed) return;
         Stop();
+        var bundled = AppPaths.Asset("Adhan", voice.Bundled);
         if (!File.Exists(path))
         {
             Log.Error($"adhan file missing: {path}");
-            path = AppPaths.Asset("Adhan", voice.Bundled);
+            path = bundled;
             if (!File.Exists(path)) return;
         }
-        var player = new MediaPlayer
+        MediaPlayer? player = null;
+        try
         {
-            Volume = AppPaths.Muted ? 0 : Math.Clamp(App.Settings.Current.AdhanVolume, 0, 100) / 100.0,
-            AudioCategory = MediaPlayerAudioCategory.Alerts,
-        };
-        // Populate SMTC metadata so Windows media controls and media keys can stop the adhan.
-        var item = new MediaPlaybackItem(MediaSource.CreateFromUri(new Uri(path)));
-        var display = item.GetDisplayProperties();
-        display.Type = MediaPlaybackType.Music;
-        display.MusicProperties.Title = title;
-        display.MusicProperties.Artist = voice.Name(Loc.Current.Language);
-        item.ApplyDisplayProperties(display);
-        player.Source = item;
-        player.CommandManager.IsEnabled = true;
-        player.CommandManager.PauseReceived += (_, _) => _dispatcher.TryEnqueue(Stop);
-        player.MediaEnded += (_, _) => _dispatcher.TryEnqueue(() => Finished(player));
-        player.MediaFailed += (_, e) => _dispatcher.TryEnqueue(() =>
+            player = new MediaPlayer
+            {
+                Volume = AppPaths.Muted ? 0 : Math.Clamp(App.Settings.Current.AdhanVolume, 0, 100) / 100.0,
+                AudioCategory = MediaPlayerAudioCategory.Alerts,
+            };
+            // Populate SMTC metadata so Windows media controls and media keys can stop the adhan.
+            var item = new MediaPlaybackItem(MediaSource.CreateFromUri(new Uri(path)));
+            var display = item.GetDisplayProperties();
+            display.Type = MediaPlaybackType.Music;
+            display.MusicProperties.Title = title;
+            display.MusicProperties.Artist = voice.Name(Loc.Current.Language);
+            item.ApplyDisplayProperties(display);
+            player.Source = item;
+            player.CommandManager.IsEnabled = true;
+            var activePlayer = player;
+            player.CommandManager.PauseReceived += (_, _) => _dispatcher.TryEnqueue(Stop);
+            player.MediaEnded += (_, _) => _dispatcher.TryEnqueue(() => Finished(activePlayer));
+            player.MediaFailed += (_, e) => _dispatcher.TryEnqueue(() =>
+            {
+                Log.Error($"adhan playback failed: {e.Error} {e.ErrorMessage}");
+                Finished(activePlayer);
+            });
+            _player = player;
+            Playing = prayer;
+            player.Play();
+            PlayingChanged?.Invoke(prayer);
+        }
+        catch (Exception e)
         {
-            Log.Error($"adhan playback failed: {e.Error} {e.ErrorMessage}");
-            Finished(player);
-        });
-        _player = player;
-        Playing = prayer;
-        player.Play();
-        PlayingChanged?.Invoke(prayer);
+            Log.Error("adhan play", e);
+            try { player?.Dispose(); } catch { }
+            if (!string.Equals(path, bundled, StringComparison.OrdinalIgnoreCase) && File.Exists(bundled))
+                Play(bundled, voice, prayer, title);
+        }
     }
 
     public bool IsPlaying => _player != null;
@@ -178,6 +202,8 @@ internal sealed class AdhanService : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         _timer.Dispose();
         Stop();
     }

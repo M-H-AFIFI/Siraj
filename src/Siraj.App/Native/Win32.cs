@@ -435,4 +435,22 @@ internal static partial class Win32
     }
 
     public static bool AnimationsEnabled() => !SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, out int on, 0) || on != 0;
+
+    [LibraryImport("kernel32.dll")]
+    public static partial IntPtr GetCurrentProcess();
+
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool K32EmptyWorkingSet(IntPtr process);
+
+    public static void EmptyWorkingSet()
+    {
+        try
+        {
+            K32EmptyWorkingSet(GetCurrentProcess());
+        }
+        catch
+        {
+        }
+    }
 }

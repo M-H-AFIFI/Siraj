@@ -12,17 +12,26 @@ public sealed class QuranDatabase : IDisposable
     private IReadOnlyList<Surah>? _surahs;
     private Ayah[]? _ayahs;
     private string[]? _foldedText;
+    private static int _sqliteInitialized;
 
-    static QuranDatabase() => SQLitePCL.Batteries_V2.Init();
+    private static void EnsureSqliteInitialized()
+    {
+        if (Volatile.Read(ref _sqliteInitialized) != 0) return;
+        // Run SQLitePCL setup on the thread pool so winsqlite3's package probe never raises a stowed exception inside XAML Loaded.
+        Task.Run(SQLitePCL.Batteries_V2.Init).GetAwaiter().GetResult();
+        Volatile.Write(ref _sqliteInitialized, 1);
+    }
 
     public QuranDatabase(string path)
     {
         if (!File.Exists(path)) throw new FileNotFoundException("Quran database file not found.", path);
+        EnsureSqliteInitialized();
         _db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = path,
             Mode = SqliteOpenMode.ReadOnly,
             Cache = SqliteCacheMode.Private,
+            Pooling = false,
         }.ToString());
         _db.Open();
     }
@@ -41,7 +50,8 @@ public sealed class QuranDatabase : IDisposable
         {
             if (_surahs != null) return _surahs;
             var list = new List<Surah>(114);
-            using var reader = Command("SELECT number, name, englishName, englishNameTranslation, numberOfAyahs, revelationType, revelationOrder FROM quran_surahs ORDER BY number").ExecuteReader();
+            using var cmd = Command("SELECT number, name, englishName, englishNameTranslation, numberOfAyahs, revelationType, revelationOrder FROM quran_surahs ORDER BY number");
+            using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
                 list.Add(new Surah(reader.GetInt32(0), reader.GetString(1), SurahNames.Transliteration(reader.GetString(2)), reader.GetString(3),
@@ -59,7 +69,8 @@ public sealed class QuranDatabase : IDisposable
         {
             if (_ayahs != null) return _ayahs;
             var list = new Ayah[6236];
-            using var reader = Command("SELECT ayahNumber, surahNumber, numberInSurah, textUthmani, textSimple, juz, page, hizb, rub, sajda FROM quran_ayahs ORDER BY ayahNumber").ExecuteReader();
+            using var cmd = Command("SELECT ayahNumber, surahNumber, numberInSurah, textUthmani, textSimple, juz, page, hizb, rub, sajda FROM quran_ayahs ORDER BY ayahNumber");
+            using var reader = cmd.ExecuteReader();
             int i = 0;
             while (reader.Read() && i < list.Length)
             {
@@ -124,9 +135,10 @@ public sealed class QuranDatabase : IDisposable
         lock (_lock)
         {
             var words = new Dictionary<int, List<MushafWord>>();
-            using (var reader = Command(
+            using (var wordCmd = Command(
                 "SELECT lineNumber, positionInLine, glyphCode, text, isMarker, surahNumber, ayahNumber, wordPosition FROM quran_mushaf_words " +
-                "WHERE pageNumber = $p AND scriptType = $s ORDER BY lineNumber, positionInLine", ("$p", number), ("$s", scriptType)).ExecuteReader())
+                "WHERE pageNumber = $p AND scriptType = $s ORDER BY lineNumber, positionInLine", ("$p", number), ("$s", scriptType)))
+            using (var reader = wordCmd.ExecuteReader())
             {
                 while (reader.Read())
                 {
@@ -138,9 +150,10 @@ public sealed class QuranDatabase : IDisposable
                 }
             }
             var lines = new List<MushafLine>(15);
-            using (var reader = Command(
+            using (var lineCmd = Command(
                 "SELECT lineNumber, lineType, isCentered, surahNumber FROM quran_mushaf_lines WHERE pageNumber = $p AND scriptType = $s ORDER BY lineNumber",
-                ("$p", number), ("$s", scriptType)).ExecuteReader())
+                ("$p", number), ("$s", scriptType)))
+            using (var reader = lineCmd.ExecuteReader())
             {
                 while (reader.Read())
                 {
@@ -166,14 +179,16 @@ public sealed class QuranDatabase : IDisposable
     {
         lock (_lock)
         {
-            var text = Command("SELECT text FROM quran_tafsirs WHERE ayahNumber = $a AND edition = $e LIMIT 1", ("$a", globalAyah), ("$e", edition))
-                .ExecuteScalar() as string;
+            string? text;
+            using (var exact = Command("SELECT text FROM quran_tafsirs WHERE ayahNumber = $a AND edition = $e LIMIT 1", ("$a", globalAyah), ("$e", edition)))
+                text = exact.ExecuteScalar() as string;
             if (text == null && globalAyah is >= 1 and <= 6236)
             {
                 // Multi-ayah tafsir entries are stored under the first ayah; look back up to 10 ayahs within the same surah.
                 int floor = Math.Max(globalAyah - TafsirMaxLookBack, SurahStartIndex(Ayahs()[globalAyah - 1].Surah) + 1);
-                text = Command("SELECT text FROM quran_tafsirs WHERE edition = $e AND ayahNumber <= $a AND ayahNumber >= $f ORDER BY ayahNumber DESC LIMIT 1",
-                    ("$a", globalAyah), ("$e", edition), ("$f", floor)).ExecuteScalar() as string;
+                using var fallback = Command("SELECT text FROM quran_tafsirs WHERE edition = $e AND ayahNumber <= $a AND ayahNumber >= $f ORDER BY ayahNumber DESC LIMIT 1",
+                    ("$a", globalAyah), ("$e", edition), ("$f", floor));
+                text = fallback.ExecuteScalar() as string;
             }
             // Strip HTML tags from stored tafsir entries.
             return text == null ? null : Text.HtmlText.Plain(text);
@@ -185,8 +200,9 @@ public sealed class QuranDatabase : IDisposable
         lock (_lock)
         {
             var list = new List<(int, long, long)>();
-            using var reader = Command("SELECT ayahNumber, timestampFrom, timestampTo FROM quran_reciter_segments WHERE reciterId = $r AND surahNumber = $s ORDER BY ayahNumber",
-                ("$r", reciterId), ("$s", surah)).ExecuteReader();
+            using var cmd = Command("SELECT ayahNumber, timestampFrom, timestampTo FROM quran_reciter_segments WHERE reciterId = $r AND surahNumber = $s ORDER BY ayahNumber",
+                ("$r", reciterId), ("$s", surah));
+            using var reader = cmd.ExecuteReader();
             while (reader.Read()) list.Add((reader.GetInt32(0), reader.GetInt64(1), reader.GetInt64(2)));
             return list;
         }
@@ -210,6 +226,15 @@ public sealed class QuranDatabase : IDisposable
             hits.Add(new SearchHit(ayahs[i], ranges));
         }
         return hits;
+    }
+
+    public void TrimMemory()
+    {
+        lock (_lock)
+        {
+            _ayahs = null;
+            _foldedText = null;
+        }
     }
 
     public void Dispose() => _db.Dispose();

@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
@@ -9,6 +11,13 @@ namespace Siraj.App;
 public static partial class Program
 {
     private const string InstanceKey = "Siraj.Main.7c1e3f";
+
+    private static string ActiveInstanceKey()
+    {
+        if (!AppPaths.IsSandboxed) return InstanceKey;
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(AppPaths.Data).ToUpperInvariant()));
+        return $"{InstanceKey}.{Convert.ToHexString(hash)[..8]}";
+    }
 
     [STAThread]
     private static int Main(string[] args)
@@ -23,7 +32,7 @@ public static partial class Program
             return 0;
         }
 
-        var instance = AppInstance.FindOrRegisterForKey(InstanceKey);
+        var instance = AppInstance.FindOrRegisterForKey(ActiveInstanceKey());
         if (!instance.IsCurrent)
         {
             // Forward activation (including --quit from the installer) to the running instance.

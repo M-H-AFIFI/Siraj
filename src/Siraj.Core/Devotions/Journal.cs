@@ -41,6 +41,7 @@ public sealed class JournalStore : IDisposable
     private readonly object _lock = new();
     private readonly Timer _timer;
     private bool _dirty;
+    private bool _disposed;
 
     public Journal Current { get; }
 
@@ -87,8 +88,8 @@ public sealed class JournalStore : IDisposable
         {
             change(Current);
             _dirty = true;
+            if (!_disposed) _timer.Change(800, Timeout.Infinite);
         }
-        _timer.Change(800, Timeout.Infinite);
         Changed?.Invoke();
     }
 
@@ -101,16 +102,21 @@ public sealed class JournalStore : IDisposable
             json = JsonSerializer.Serialize(Current, JournalJson.Default.Journal);
             _dirty = false;
         }
-        try
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            var temp = _path + ".tmp";
-            File.WriteAllText(temp, json);
-            File.Move(temp, _path, overwrite: true);
+            try
+            {
+                var temp = _path + ".tmp";
+                File.WriteAllText(temp, json);
+                File.Move(temp, _path, overwrite: true);
+                return;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (attempt == 0) Thread.Sleep(25);
+            }
         }
-        catch (IOException)
-        {
-            lock (_lock) _dirty = true;
-        }
+        lock (_lock) _dirty = true;
     }
 
     public IReadOnlyDictionary<int, int> AdhkarCounts(string key, DateOnly day)
@@ -133,6 +139,11 @@ public sealed class JournalStore : IDisposable
 
     public void Dispose()
     {
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+        }
         _timer.Dispose();
         Flush();
     }

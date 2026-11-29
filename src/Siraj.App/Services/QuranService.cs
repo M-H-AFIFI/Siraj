@@ -8,6 +8,7 @@ internal sealed class QuranService
     public enum State { Missing, Downloading, Ready, Failed }
 
     private readonly QuranAssets _assets = new(Path.Combine(AppPaths.Data, "quran"));
+    private readonly object _gate = new();
     private QuranDatabase? _db;
     private QcfGlyphs? _glyphs;
     private CancellationTokenSource? _download;
@@ -22,20 +23,12 @@ internal sealed class QuranService
     public QuranService()
     {
         Status = _assets.IsInstalled ? State.Ready : State.Missing;
-        // Initialize SQLitePCL off the WinUI UI thread: its WinRT temp-dir probe raises a
-        // stowed 0x80073D54 in unpackaged desktop apps, which fails fast if run inside XAML Loaded.
-        if (Status == State.Ready) _ = Task.Run(() =>
-        {
-            try
-            {
-                _ = Database.Surahs();
-                App.Dispatcher.TryEnqueue(() => Changed?.Invoke());
-            }
-            catch { }
-        });
     }
 
-    public QuranDatabase? LoadedDatabase => _db;
+    public QuranDatabase? LoadedDatabase
+    {
+        get { lock (_gate) return _db; }
+    }
 
     public QuranAssets Assets => _assets;
 
@@ -45,8 +38,11 @@ internal sealed class QuranService
     {
         get
         {
-            if (Status != State.Ready) throw new InvalidOperationException("The Quran is not installed yet.");
-            return _db ??= new QuranDatabase(_assets.DatabasePath);
+            lock (_gate)
+            {
+                if (Status != State.Ready) throw new InvalidOperationException("The Quran is not installed yet.");
+                return _db ??= new QuranDatabase(_assets.DatabasePath);
+            }
         }
     }
 
@@ -54,19 +50,44 @@ internal sealed class QuranService
     {
         get
         {
-            if (_glyphs != null) return _glyphs;
-            using var reader = new StreamReader(AppPaths.Asset("Quran", "qcf_v1_glyphs.txt"));
-            return _glyphs = QcfGlyphs.Load(reader);
+            lock (_gate)
+            {
+                if (_glyphs != null) return _glyphs;
+                using var reader = new StreamReader(AppPaths.Asset("Quran", "qcf_v1_glyphs.txt"));
+                return _glyphs = QcfGlyphs.Load(reader);
+            }
+        }
+    }
+
+    public void TrimMemory()
+    {
+        QuranDatabase? db;
+        lock (_gate)
+        {
+            db = _db;
+            _db = null;
+            _glyphs = null;
+        }
+        if (db != null)
+        {
+            db.TrimMemory();
+            db.Dispose();
         }
     }
 
     public void StartDownload()
     {
-        if (Status is State.Downloading or State.Ready) return;
-        _download = new CancellationTokenSource();
-        var token = _download.Token;
-        Status = State.Downloading;
-        Error = null;
+        CancellationToken token;
+        lock (_gate)
+        {
+            if (Status is State.Downloading or State.Ready) return;
+            _download?.Cancel();
+            _download?.Dispose();
+            _download = new CancellationTokenSource();
+            token = _download.Token;
+            Status = State.Downloading;
+            Error = null;
+        }
         Changed?.Invoke();
         var progress = new Progress<DownloadProgress>(p =>
         {
@@ -106,7 +127,19 @@ internal sealed class QuranService
         }, token);
     }
 
-    public void CancelDownload() => _download?.Cancel();
+    public void CancelDownload()
+    {
+        lock (_gate)
+        {
+            try
+            {
+                _download?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
 
     public void SavePosition(int page, int surah, int ayah) =>
         App.Settings.Update(s => s with { LastRead = new QuranPosition(page, surah, ayah) });

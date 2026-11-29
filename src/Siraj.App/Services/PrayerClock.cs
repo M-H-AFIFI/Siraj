@@ -8,6 +8,7 @@ namespace Siraj.App.Services;
 
 internal sealed class PrayerClock
 {
+    private readonly DispatcherQueue _dispatcher;
     private readonly DispatcherQueueTimer _timer;
     private int _secondSubscribers;
     private DateTimeOffset _lastCompute;
@@ -28,17 +29,27 @@ internal sealed class PrayerClock
 
     public PrayerClock(DispatcherQueue dispatcher)
     {
+        _dispatcher = dispatcher;
         _timer = dispatcher.CreateTimer();
         _timer.Tick += (_, _) => OnTick();
         App.Settings.Changed += (old, updated) =>
         {
             if (old.Location != updated.Location || old.Calculation != updated.Calculation ||
-                !old.MinuteOffsets.SequenceEqual(updated.MinuteOffsets) ||
+                !OffsetsEqual(old.MinuteOffsets, updated.MinuteOffsets) ||
                 old.HijriMethod != updated.HijriMethod || old.HijriAdjustment != updated.HijriAdjustment)
                 dispatcher.TryEnqueue(Recompute);
         };
         Recompute();
         Schedule();
+    }
+
+    private static bool OffsetsEqual(Dictionary<string, int> a, Dictionary<string, int> b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Count != b.Count) return false;
+        foreach (var (k, v) in a)
+            if (!b.TryGetValue(k, out int other) || other != v) return false;
+        return true;
     }
 
     public IDisposable SubscribeSeconds()
@@ -50,27 +61,49 @@ internal sealed class PrayerClock
 
     private sealed class Release(PrayerClock clock) : IDisposable
     {
-        private bool _done;
+        private int _disposed;
+
         public void Dispose()
         {
-            if (_done) return;
-            _done = true;
-            clock._secondSubscribers--;
-            clock.Schedule();
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            if (clock._dispatcher.HasThreadAccess)
+                clock.UnsubscribeSeconds();
+            else
+                clock._dispatcher.TryEnqueue(clock.UnsubscribeSeconds);
         }
+    }
+
+    private void UnsubscribeSeconds()
+    {
+        if (_secondSubscribers > 0) _secondSubscribers--;
+        Schedule();
     }
 
     private void Schedule()
     {
         _timer.Stop();
+        var now = Now;
         if (_secondSubscribers > 0)
         {
             // Align ticks to the second boundary so countdowns do not repeat a second.
-            _timer.Interval = TimeSpan.FromMilliseconds(1000 - DateTime.Now.Millisecond + 5);
+            int ms = 1000 - now.Millisecond + 5;
+            _timer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(ms, 15, 1050));
         }
         else
         {
-            _timer.Interval = TimeSpan.FromSeconds(60 - DateTime.Now.Second + 0.05);
+            // Wake on the minute boundary (or an earlier prayer/iqama transition) when no view needs 1s updates.
+            double secs = 60 - now.Second - now.Millisecond / 1000.0 + 0.05;
+            if (State is PrayerState.UpcomingAzan u)
+            {
+                double untilAzan = (u.Prayer.Time - now).TotalSeconds + 0.05;
+                if (untilAzan > 0.05 && untilAzan < secs) secs = untilAzan;
+            }
+            else if (State is PrayerState.WaitingForIqama w)
+            {
+                double untilIqama = (w.IqamaTime - now).TotalSeconds + 0.05;
+                if (untilIqama > 0.05 && untilIqama < secs) secs = untilIqama;
+            }
+            _timer.Interval = TimeSpan.FromSeconds(Math.Clamp(secs, 0.2, 61));
         }
         _timer.IsRepeating = false;
         _timer.Start();

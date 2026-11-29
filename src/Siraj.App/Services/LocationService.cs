@@ -17,6 +17,8 @@ internal static class LocationService
             var locator = new Geolocator { DesiredAccuracyInMeters = 2000 };
             var position = await locator.GetGeopositionAsync(TimeSpan.FromMinutes(10), TimeSpan.FromSeconds(20));
             var point = position.Coordinate.Point.Position;
+            if (double.IsNaN(point.Latitude) || double.IsNaN(point.Longitude))
+                return (Outcome.Unavailable, null);
             return (Outcome.Found, FromCoordinates(point.Latitude, point.Longitude));
         }
         catch (UnauthorizedAccessException)

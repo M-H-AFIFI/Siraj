@@ -20,7 +20,14 @@ internal static class VoiceDownloads
         if (missing.Count == 0) return;
         _ = Task.Run(async () =>
         {
-            foreach (var recording in missing) await DownloadAsync(recording);
+            try
+            {
+                foreach (var recording in missing) await DownloadAsync(recording);
+            }
+            catch (Exception e)
+            {
+                Log.Error("voice background download", e);
+            }
         });
     }
 
@@ -36,7 +43,7 @@ internal static class VoiceDownloads
                 if (await TryDownload(url, recording, cancel))
                 {
                     Log.Info($"downloaded {recording.LocalFile}");
-                    App.Dispatcher.TryEnqueue(() => Changed?.Invoke());
+                    App.Dispatcher?.TryEnqueue(() => Changed?.Invoke());
                     return true;
                 }
             }
@@ -72,7 +79,12 @@ internal static class VoiceDownloads
             File.Move(temp, final, overwrite: true);
             return true;
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            try { File.Delete(temp); } catch { }
+            throw;
+        }
+        catch (Exception e)
         {
             Log.Error($"download {url}", e);
             try { File.Delete(temp); } catch { }

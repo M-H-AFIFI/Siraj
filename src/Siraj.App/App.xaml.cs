@@ -1,7 +1,9 @@
+using System.Runtime;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
 using Microsoft.Windows.AppNotifications;
+using Siraj.App.Native;
 using Siraj.App.Services;
 using Siraj.App.Views;
 using Siraj.App.Widgets;
@@ -26,7 +28,13 @@ public partial class App : Application
     internal static UpdateService Updates { get; private set; } = null!;
     internal static DispatcherQueue Dispatcher { get; private set; } = null!;
 
+    internal static event Action? TrimCachesRequested;
+
     private static MainWindow? _main;
+    private static DispatcherQueueTimer? _trimTimer;
+    private static int _trimRunning;
+    private static long _lastTrayMinute = long.MinValue;
+    private static DateTimeOffset _lastTrayNext;
 
     internal static MainWindow? MainWindowInstance => _main;
 
@@ -88,10 +96,11 @@ public partial class App : Application
         {
             Clock.Recompute();
             Adhan.Replan();
+            Updates?.CheckIfDue();
         };
-        Clock.Tick += () => Tray.Update(TrayIcon.Tooltip(Clock));
-        Clock.DayChanged += () => Tray.Update(TrayIcon.Tooltip(Clock));
-        Tray.Update(TrayIcon.Tooltip(Clock));
+        Clock.Tick += () => RefreshTrayTooltip(force: false);
+        Clock.DayChanged += () => RefreshTrayTooltip(force: true);
+        RefreshTrayTooltip(force: true);
         Notifier.Register();
         Widgets = new WidgetManager();
         TaskbarWidget = new TaskbarWidgetController();
@@ -117,6 +126,10 @@ public partial class App : Application
         else if (!StartArgs.Contains("--background") || !Settings.Current.SetupDone)
         {
             ShowMainWindow();
+        }
+        else
+        {
+            ScheduleMemoryTrim(1500);
         }
     }
 
@@ -157,7 +170,72 @@ public partial class App : Application
             }
             if (old.TaskbarWidget != updated.TaskbarWidget || old.SetupDone != updated.SetupDone)
                 TaskbarWidget?.Apply(updated.TaskbarWidget);
-            Tray.Update(TrayIcon.Tooltip(Clock));
+            if (!old.AutoCheckUpdates && updated.AutoCheckUpdates)
+                Updates?.CheckIfDue();
+            RefreshTrayTooltip(force: true);
+        });
+    }
+
+    private static void RefreshTrayTooltip(bool force)
+    {
+        if (Tray == null || Clock == null) return;
+        var next = Clock.Day?.Next;
+        long minuteBucket = next == null ? -1 : (long)Math.Ceiling((next.Time - Clock.Now).TotalMinutes);
+        var nextTime = next?.Time ?? default;
+        if (!force && minuteBucket == _lastTrayMinute && nextTime == _lastTrayNext) return;
+        _lastTrayMinute = minuteBucket;
+        _lastTrayNext = nextTime;
+        Tray.Update(TrayIcon.Tooltip(Clock));
+    }
+
+    internal static void ScheduleMemoryTrim(int delayMs = 800)
+    {
+        if (Dispatcher == null) return;
+        if (!Dispatcher.HasThreadAccess)
+        {
+            Dispatcher.TryEnqueue(() => ScheduleMemoryTrim(delayMs));
+            return;
+        }
+        if (_trimTimer == null)
+        {
+            _trimTimer = Dispatcher.CreateTimer();
+            _trimTimer.IsRepeating = false;
+            _trimTimer.Tick += (_, _) => RunMemoryTrim();
+        }
+        _trimTimer.Stop();
+        _trimTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(50, delayMs));
+        _trimTimer.Start();
+    }
+
+    private static void RunMemoryTrim()
+    {
+        _trimTimer?.Stop();
+        TrimCachesRequested?.Invoke();
+        Theme?.Prune();
+        if (_main == null && !(QuranPlayer?.IsPlaying ?? false) && Quran?.Status != QuranService.State.Downloading)
+            Quran?.TrimMemory();
+
+        // Drain WinRT/Direct2D RCW finalizers off the UI STA thread so COM Release marshaling never deadlocks.
+        _ = Task.Run(async () =>
+        {
+            if (Interlocked.Exchange(ref _trimRunning, 1) != 0) return;
+            try
+            {
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                await Task.Delay(200);
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                if (_main == null) Win32.EmptyWorkingSet();
+            }
+            catch
+            {
+            }
+            finally
+            {
+                Volatile.Write(ref _trimRunning, 0);
+            }
         });
     }
 
@@ -165,12 +243,18 @@ public partial class App : Application
 
     internal static void ShowMainWindow(string? page)
     {
+        _trimTimer?.Stop();
         if (_main == null)
         {
             _main = new MainWindow();
-            _main.Closed += (_, _) => _main = null;
+            _main.Closed += (_, _) =>
+            {
+                _main = null;
+                ScheduleMemoryTrim(800);
+            };
         }
         _main.Open(page);
+        Updates?.CheckIfDue();
     }
 
     internal static void OnRedirected(AppActivationArguments args)
@@ -191,6 +275,7 @@ public partial class App : Application
     internal static void Quit()
     {
         Log.Info("quit");
+        _trimTimer?.Stop();
         Updates?.Dispose();
         QuranPlayer?.Stop();
         Media?.Dispose();

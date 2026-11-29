@@ -24,7 +24,7 @@ internal sealed class ThemeService
 
     public ThemeService()
     {
-        _ui.ColorValuesChanged += (_, _) => App.Dispatcher.TryEnqueue(Apply);
+        _ui.ColorValuesChanged += (_, _) => App.Dispatcher?.TryEnqueue(Apply);
     }
 
     public static Color ToColor(Argb c) => Color.FromArgb(c.A, c.R, c.G, c.B);
@@ -38,8 +38,27 @@ internal sealed class ThemeService
 
     public void Register(FrameworkElement root)
     {
+        Prune();
+        foreach (var w in _roots)
+        {
+            if (w.TryGetTarget(out var existing) && ReferenceEquals(existing, root))
+            {
+                root.RequestedTheme = IsDark ? ElementTheme.Dark : ElementTheme.Light;
+                return;
+            }
+        }
         _roots.Add(new WeakReference<FrameworkElement>(root));
         root.RequestedTheme = IsDark ? ElementTheme.Dark : ElementTheme.Light;
+    }
+
+    public void Unregister(FrameworkElement root)
+    {
+        _roots.RemoveAll(w => !w.TryGetTarget(out var target) || ReferenceEquals(target, root));
+    }
+
+    public void Prune()
+    {
+        _roots.RemoveAll(w => !w.TryGetTarget(out _));
     }
 
     public void Apply()
@@ -127,7 +146,7 @@ internal sealed class ThemeService
         r["SystemAccentColorLight3"] = ToColor(Argb.Lerp(darkPrimary, white0, 0.3f));
 
         var requested = dark ? ElementTheme.Dark : ElementTheme.Light;
-        _roots.RemoveAll(w => !w.TryGetTarget(out _));
+        Prune();
         foreach (var w in _roots)
         {
             if (!w.TryGetTarget(out var root)) continue;
