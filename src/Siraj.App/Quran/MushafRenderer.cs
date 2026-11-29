@@ -155,6 +155,19 @@ internal static class MushafRenderer
             return _banner ??= new QcfFace(AppPaths.Asset("Quran", "quran_surah_header.ttf"));
     }
 
+    public static void TrimCache()
+    {
+        lock (Gate)
+        {
+            foreach (var (_, face) in Faces) face.Dispose();
+            Faces.Clear();
+            _basmalah?.Dispose();
+            _basmalah = null;
+            _banner?.Dispose();
+            _banner = null;
+        }
+    }
+
     public static PageLayout? Build(MushafPage page, QcfGlyphs table, QuranAssets assets)
     {
         var glyphs = table.GlyphsFor(page);
@@ -262,20 +275,21 @@ internal static class MushafRenderer
         if (selected != playing) Highlight(selected, colors.SelectedHighlight);
 
         using var ink = new CanvasSolidColorBrush(ds, colors.Ink);
+        var glyphBuf = new CanvasGlyph[1];
         foreach (var w in page.Words)
         {
             for (int k = 0; k < w.Glyphs.Length; k++)
             {
-                var glyph = new CanvasGlyph { Index = layout.Face.Index(w.Glyphs[k]), Advance = 0 };
-                ds.DrawGlyphRun(new Vector2(w.GlyphX[k], w.Baseline), layout.Face.Face, w.Size, [glyph], false, 0, ink);
+                glyphBuf[0] = new CanvasGlyph { Index = layout.Face.Index(w.Glyphs[k]), Advance = 0 };
+                ds.DrawGlyphRun(new Vector2(w.GlyphX[k], w.Baseline), layout.Face.Face, w.Size, glyphBuf, false, 0, ink);
             }
         }
         foreach (var run in page.Ornaments)
         {
             for (int k = 0; k < run.Glyphs.Length; k++)
             {
-                var glyph = new CanvasGlyph { Index = run.Face.Index(run.Glyphs[k]), Advance = 0 };
-                ds.DrawGlyphRun(new Vector2(run.GlyphX[Math.Min(k, run.GlyphX.Length - 1)], run.Baseline), run.Face.Face, run.Size, [glyph], false, 0, ink);
+                glyphBuf[0] = new CanvasGlyph { Index = run.Face.Index(run.Glyphs[k]), Advance = 0 };
+                ds.DrawGlyphRun(new Vector2(run.GlyphX[Math.Min(k, run.GlyphX.Length - 1)], run.Baseline), run.Face.Face, run.Size, glyphBuf, false, 0, ink);
             }
         }
     }

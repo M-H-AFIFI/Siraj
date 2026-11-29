@@ -15,11 +15,13 @@ namespace Siraj.App.Widgets;
 internal sealed class WidgetWindow : Window
 {
     private readonly IntPtr _hwnd;
+    private readonly Grid _root;
     private readonly WidgetView _view;
     private readonly Win32.SubclassProc _subclass;
     private WidgetConfig _config;
     private bool _peeking;
     private bool _clear;
+    private bool _subclassRemoved;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _peekEnd;
 
     public string Id => _config.Id;
@@ -28,10 +30,10 @@ internal sealed class WidgetWindow : Window
     {
         _config = config;
         _view = new WidgetView(config, live: true);
-        var root = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-        root.Children.Add(_view);
-        Content = root;
-        App.Theme.Register(root);
+        _root = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        _root.Children.Add(_view);
+        Content = _root;
+        App.Theme.Register(_root);
         Title = "Siraj widget";
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
 
@@ -61,9 +63,14 @@ internal sealed class WidgetWindow : Window
         ApplyDress();
         _view.PointerPressed += OnPointerPressed;
         _view.ContextFlyout = BuildMenu();
-        root.SizeChanged += (_, _) => Fit();
+        _root.SizeChanged += (_, _) => Fit();
         App.Theme.Changed += OnThemeChanged;
-        Closed += (_, _) => App.Theme.Changed -= OnThemeChanged;
+        Closed += (_, _) =>
+        {
+            App.Theme.Changed -= OnThemeChanged;
+            App.Theme.Unregister(_root);
+            _peekEnd?.Stop();
+        };
     }
 
     private void OnThemeChanged() => _view.ContextFlyout = BuildMenu();
@@ -182,7 +189,6 @@ internal sealed class WidgetWindow : Window
                 _peeking = false;
                 SendToBack();
             };
-            Closed += (_, _) => _peekEnd.Stop();
         }
         _peekEnd.Stop();
         _peekEnd.Interval = duration;
@@ -217,6 +223,15 @@ internal sealed class WidgetWindow : Window
         else if (msg == Win32.WM_DISPLAYCHANGE || msg == Win32.WM_DPICHANGED)
         {
             DispatcherQueue.TryEnqueue(Fit);
+        }
+        else if (msg == Win32.WM_NCDESTROY)
+        {
+            if (!_subclassRemoved)
+            {
+                _subclassRemoved = true;
+                Win32.RemoveWindowSubclass(hwnd, _subclass, 1);
+            }
+            return Win32.DefSubclassProc(hwnd, msg, wParam, lParam);
         }
         return Win32.DefSubclassProc(hwnd, msg, wParam, lParam);
     }

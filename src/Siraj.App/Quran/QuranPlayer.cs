@@ -7,7 +7,7 @@ using Windows.Media.Playback;
 
 namespace Siraj.App.Quran;
 
-internal sealed class QuranPlayer
+internal sealed class QuranPlayer : IDisposable
 {
     private readonly DispatcherQueue _dispatcher;
     private MediaPlayer? _player;
@@ -209,4 +209,6 @@ internal sealed class QuranPlayer
         }
         if (was) Changed?.Invoke();
     }
+
+    public void Dispose() => Stop();
 }

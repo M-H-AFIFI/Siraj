@@ -144,6 +144,8 @@ internal static class PortraitAvatar
     private static readonly Dictionary<(string Path, int DecodeWidth), BitmapImage> Cache = new();
     private static readonly Dictionary<string, bool> ExistsCache = new(StringComparer.OrdinalIgnoreCase);
 
+    public static void ClearCache() => Cache.Clear();
+
     public static Border Create(string? assetRelativePath, string fallbackName, double size = 48, double radius = -1, bool activeRing = false)
     {
         double r = radius < 0 ? size / 2 : radius;

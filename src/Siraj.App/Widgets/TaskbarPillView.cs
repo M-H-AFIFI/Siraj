@@ -51,6 +51,23 @@ internal sealed class TaskbarPillView : UserControl
     };
     private readonly StackPanel _leftCol = new() { VerticalAlignment = VerticalAlignment.Center, Spacing = 0 };
     private readonly StackPanel _rightCol = new() { VerticalAlignment = VerticalAlignment.Center, Spacing = 0 };
+    private readonly SolidColorBrush _shellBgBrush = new();
+    private readonly SolidColorBrush _shellBorderBrush = new();
+    private readonly SolidColorBrush _pulseBgBrush = new();
+    private readonly SolidColorBrush _fgBrush = new();
+    private readonly SolidColorBrush _mutedBrush = new();
+    private readonly SolidColorBrush _iconBrush = new();
+    private readonly LinearGradientBrush _glassSheenBrush = new()
+    {
+        StartPoint = new Point(0, 0),
+        EndPoint = new Point(0.4, 1),
+        GradientStops =
+        {
+            new GradientStop { Color = Color.FromArgb(62, 255, 255, 255), Offset = 0 },
+            new GradientStop { Color = Color.FromArgb(14, 255, 255, 255), Offset = 0.48 },
+            new GradientStop { Color = Color.FromArgb(0, 255, 255, 255), Offset = 1 },
+        },
+    };
 
     private TaskbarWidgetConfig _config;
     private readonly bool _live;
@@ -58,6 +75,7 @@ internal sealed class TaskbarPillView : UserControl
     private bool _hovered;
     private bool _urgent;
     private bool _forceUrgent;
+    private bool _subscribed;
     private double _pulsePhase;
     private bool _pointerDown;
     private bool _dragging;
@@ -66,6 +84,9 @@ internal sealed class TaskbarPillView : UserControl
     private IDisposable? _seconds;
     private DispatcherQueueTimer? _pulseTimer;
     private bool _useRealBackdrop;
+    private long _lightThemeAtTick = -60_000;
+    private bool _cachedLightTaskbar;
+    private (string Style, string Palette, string AppPalette, string TextColor, int Opacity, bool ShowBorder, int CornerRadius, bool Hovered, bool Urgent, string UrgentStyle, bool LightTaskbar, bool RealBackdrop)? _lastPaletteKey;
 
     public bool IsInteracting => _pointerDown || _dragging;
 
@@ -91,6 +112,16 @@ internal sealed class TaskbarPillView : UserControl
         _live = live;
         _draggable = draggable;
         _useRealBackdrop = useRealBackdrop;
+
+        _shell.Background = _shellBgBrush;
+        _shell.BorderBrush = _shellBorderBrush;
+        _pulseOverlay.Background = _pulseBgBrush;
+        _glassSheen.Background = _glassSheenBrush;
+        _prayerText.Foreground = _fgBrush;
+        _countdownText.Foreground = _fgBrush;
+        _timeText.Foreground = _mutedBrush;
+        _prefixText.Foreground = _mutedBrush;
+        _icon.Brush = _iconBrush;
 
         _root.Children.Add(_shell);
         _root.Children.Add(_glassSheen);
@@ -196,6 +227,8 @@ internal sealed class TaskbarPillView : UserControl
             || Math.Abs(config.Scale - _config.Scale) > 0.001
             || config.ShowSeconds != _config.ShowSeconds;
         _config = config;
+        _lightThemeAtTick = -60_000;
+        _lastPaletteKey = null;
         if (layoutChanged) RebuildLayout();
         UpdateVisuals();
         if (layoutChanged) SizeInvalidated?.Invoke();
@@ -203,6 +236,8 @@ internal sealed class TaskbarPillView : UserControl
 
     public void Refresh()
     {
+        _lightThemeAtTick = -60_000;
+        _lastPaletteKey = null;
         RebuildLayout();
         UpdateVisuals();
         SizeInvalidated?.Invoke();
@@ -222,21 +257,29 @@ internal sealed class TaskbarPillView : UserControl
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        if (_live) _seconds = App.Clock.SubscribeSeconds();
-        App.Clock.Tick += OnClockTick;
-        App.Clock.DayChanged += OnClockTick;
-        App.Theme.Changed += OnThemeChanged;
-        if (App.Adhan != null) App.Adhan.PlayingChanged += OnAdhanChanged;
-
-        _pulseTimer = DispatcherQueue.CreateTimer();
-        _pulseTimer.Interval = TimeSpan.FromMilliseconds(55);
-        _pulseTimer.Tick += (_, _) =>
+        if (!_subscribed)
         {
-            _pulsePhase += 0.14;
-            double wave = 0.5 + 0.5 * Math.Sin(_pulsePhase);
-            _pulseOverlay.Opacity = 0.08 + 0.22 * wave;
-        };
+            App.Clock.Tick += OnClockTick;
+            App.Clock.DayChanged += OnClockTick;
+            App.Theme.Changed += OnThemeChanged;
+            if (App.Adhan != null) App.Adhan.PlayingChanged += OnAdhanChanged;
+            _subscribed = true;
+        }
 
+        if (_pulseTimer == null)
+        {
+            _pulseTimer = DispatcherQueue.CreateTimer();
+            _pulseTimer.Interval = TimeSpan.FromMilliseconds(55);
+            _pulseTimer.Tick += (_, _) =>
+            {
+                _pulsePhase += 0.14;
+                double wave = 0.5 + 0.5 * Math.Sin(_pulsePhase);
+                _pulseOverlay.Opacity = 0.08 + 0.22 * wave;
+            };
+        }
+
+        _lightThemeAtTick = -60_000;
+        _lastPaletteKey = null;
         UpdateVisuals();
         SizeInvalidated?.Invoke();
     }
@@ -245,23 +288,51 @@ internal sealed class TaskbarPillView : UserControl
     {
         _seconds?.Dispose();
         _seconds = null;
-        App.Clock.Tick -= OnClockTick;
-        App.Clock.DayChanged -= OnClockTick;
-        App.Theme.Changed -= OnThemeChanged;
-        if (App.Adhan != null) App.Adhan.PlayingChanged -= OnAdhanChanged;
+        if (_subscribed)
+        {
+            App.Clock.Tick -= OnClockTick;
+            App.Clock.DayChanged -= OnClockTick;
+            App.Theme.Changed -= OnThemeChanged;
+            if (App.Adhan != null) App.Adhan.PlayingChanged -= OnAdhanChanged;
+            _subscribed = false;
+        }
         _pulseTimer?.Stop();
         _pulseTimer = null;
     }
 
+    private void SyncSecondsSubscription(PrayerState? state)
+    {
+        bool isWaitingIqamaOrFinalMinute = state is PrayerState.WaitingForIqama
+            || (state is PrayerState.UpcomingAzan u && u.Remaining <= TimeSpan.FromMinutes(1));
+        bool want = _live && IsLoaded && (_config.ShowSeconds || isWaitingIqamaOrFinalMinute);
+        if (want)
+        {
+            _seconds ??= App.Clock.SubscribeSeconds();
+        }
+        else if (_seconds != null)
+        {
+            _seconds.Dispose();
+            _seconds = null;
+        }
+    }
+
     private void OnClockTick()
     {
-        string prev = _prayerText.Text + _countdownText.Text + _timeText.Text;
+        string prevPrayer = _prayerText.Text;
+        string prevCountdown = _countdownText.Text;
+        string prevTime = _timeText.Text;
         UpdateVisuals();
-        if (_prayerText.Text + _countdownText.Text + _timeText.Text != prev)
+        if (_prayerText.Text != prevPrayer || _countdownText.Text != prevCountdown || _timeText.Text != prevTime)
             SizeInvalidated?.Invoke();
     }
 
-    private void OnThemeChanged() => ApplyPalette();
+    private void OnThemeChanged()
+    {
+        _lightThemeAtTick = -60_000;
+        _lastPaletteKey = null;
+        ApplyPalette();
+    }
+
     private void OnAdhanChanged(PrayerType? _) => DispatcherQueue.TryEnqueue(UpdateVisuals);
 
     private void RebuildLayout()
@@ -335,16 +406,19 @@ internal sealed class TaskbarPillView : UserControl
 
         if (day == null)
         {
-            _prayerText.Text = loc["app_name"];
-            _timeText.Text = "";
-            _prefixText.Text = "";
-            _countdownText.Text = "--:--";
+            SyncSecondsSubscription(null);
+            SetText(_prayerText, loc["app_name"]);
+            SetText(_timeText, "");
+            SetText(_prefixText, "");
+            SetText(_countdownText, "--:--");
             _urgent = _forceUrgent && _config.UrgentStyle != "none";
             ApplyPalette();
+            UpdatePulseTimer();
             return;
         }
 
         var state = clock.State ?? PrayerState.At(day, now);
+        SyncSecondsSubscription(state);
         var displayed = state switch
         {
             PrayerState.AzanCalled a => a.Prayer,
@@ -389,14 +463,31 @@ internal sealed class TaskbarPillView : UserControl
         }
 
         _urgent = (_forceUrgent || urgent || isPlaying) && _config.UrgentStyle != "none";
-        _prayerText.Text = prayerName;
-        _timeText.Text = _config.Layout == "compact" ? $"· {timeStr} ·" : timeStr;
-        _prefixText.Text = prefix;
-        _countdownText.Text = countdown;
-        _icon.IconKey = _urgent ? "notifications" : "timer";
+        SetText(_prayerText, prayerName);
+        SetText(_timeText, _config.Layout == "compact" ? $"· {timeStr} ·" : timeStr);
+        SetText(_prefixText, prefix);
+        SetText(_countdownText, countdown);
+        string iconKey = _urgent ? "notifications" : "timer";
+        if (_icon.IconKey != iconKey) _icon.IconKey = iconKey;
 
         ApplyPalette();
         UpdatePulseTimer();
+    }
+
+    private static void SetText(TextBlock tb, string text)
+    {
+        if (tb.Text != text) tb.Text = text;
+    }
+
+    private bool GetTaskbarLightTheme()
+    {
+        long nowTick = Environment.TickCount64;
+        if (nowTick - _lightThemeAtTick >= 30_000)
+        {
+            _cachedLightTaskbar = Win32.IsTaskbarLightTheme();
+            _lightThemeAtTick = nowTick;
+        }
+        return _cachedLightTaskbar;
     }
 
     private void UpdatePulseTimer()
@@ -423,7 +514,24 @@ internal sealed class TaskbarPillView : UserControl
 
     private void ApplyPalette()
     {
-        bool lightTaskbar = Win32.IsTaskbarLightTheme();
+        bool lightTaskbar = GetTaskbarLightTheme();
+        string appPalette = App.Settings.Current.Palette;
+        var key = (
+            _config.Style ?? "",
+            _config.Palette ?? "",
+            appPalette,
+            _config.TextColor ?? "",
+            _config.Opacity,
+            _config.ShowBorder,
+            _config.CornerRadius,
+            _hovered,
+            _urgent,
+            _config.UrgentStyle ?? "",
+            lightTaskbar,
+            _useRealBackdrop);
+        if (_lastPaletteKey == key) return;
+        _lastPaletteKey = key;
+
         var scheme = ResolveScheme(_config, dark: !lightTaskbar);
         bool isGlass = _config.Style == "glass";
         bool isTextOnly = _config.Style == "none";
@@ -465,11 +573,11 @@ internal sealed class TaskbarPillView : UserControl
                     pulse = Color.FromArgb(255, 255, 224, 150);
                     break;
             }
-            _shell.Background = new SolidColorBrush(Color.FromArgb(Op(bg.A / 255.0), bg.R, bg.G, bg.B));
+            _shellBgBrush.Color = Color.FromArgb(Op(bg.A / 255.0), bg.R, bg.G, bg.B);
             _shell.BorderThickness = new Thickness(_config.ShowBorder ? 1 : 0);
-            _shell.BorderBrush = new SolidColorBrush(border);
-            _pulseOverlay.Background = new SolidColorBrush(pulse);
-            ApplyTextColors(fg, fgMuted, fg, scheme, lightTaskbar);
+            _shellBorderBrush.Color = border;
+            _pulseBgBrush.Color = pulse;
+            ApplyTextColors(fg, fgMuted, fg, lightTaskbar);
             return;
         }
 
@@ -515,17 +623,6 @@ internal sealed class TaskbarPillView : UserControl
                     : Color.FromArgb(95, 255, 255, 255);
                 _shell.BorderThickness = new Thickness(_config.ShowBorder ? 1 : 0);
                 _glassSheen.Visibility = Visibility.Visible;
-                _glassSheen.Background = new LinearGradientBrush
-                {
-                    StartPoint = new Point(0, 0),
-                    EndPoint = new Point(0.4, 1),
-                    GradientStops =
-                    {
-                        new GradientStop { Color = Color.FromArgb(62, 255, 255, 255), Offset = 0 },
-                        new GradientStop { Color = Color.FromArgb(14, 255, 255, 255), Offset = 0.48 },
-                        new GradientStop { Color = Color.FromArgb(0, 255, 255, 255), Offset = 1 },
-                    },
-                };
                 bool lightGlassText = lightTaskbar && !customColorSelected;
                 defaultFg = lightGlassText ? Color.FromArgb(255, 18, 22, 30) : Color.FromArgb(255, 250, 252, 255);
                 defaultMuted = lightGlassText ? Color.FromArgb(200, 46, 52, 66) : Color.FromArgb(215, 224, 234, 248);
@@ -578,12 +675,12 @@ internal sealed class TaskbarPillView : UserControl
                 break;
         }
 
-        _shell.Background = new SolidColorBrush(bgColor);
-        _shell.BorderBrush = new SolidColorBrush(borderColor);
-        ApplyTextColors(defaultFg, defaultMuted, defaultIcon, scheme, lightTaskbar);
+        _shellBgBrush.Color = bgColor;
+        _shellBorderBrush.Color = borderColor;
+        ApplyTextColors(defaultFg, defaultMuted, defaultIcon, lightTaskbar);
     }
 
-    private void ApplyTextColors(Color defaultFg, Color defaultMuted, Color defaultIcon, ColorScheme scheme, bool lightTaskbar)
+    private void ApplyTextColors(Color defaultFg, Color defaultMuted, Color defaultIcon, bool lightTaskbar)
     {
         Color fg = defaultFg, muted = defaultMuted, iconCol = defaultIcon;
         switch (_config.TextColor)
@@ -612,13 +709,9 @@ internal sealed class TaskbarPillView : UserControl
                 iconCol = fg;
                 break;
         }
-        var pb = new SolidColorBrush(fg);
-        var mb = new SolidColorBrush(muted);
-        _prayerText.Foreground = pb;
-        _countdownText.Foreground = pb;
-        _timeText.Foreground = mb;
-        _prefixText.Foreground = mb;
-        _icon.Brush = new SolidColorBrush(iconCol);
+        _fgBrush.Color = fg;
+        _mutedBrush.Color = muted;
+        _iconBrush.Color = iconCol;
     }
 
     private static string FormatSpan(TimeSpan span, bool showSeconds, bool eastern, string lang)

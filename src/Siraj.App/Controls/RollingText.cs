@@ -102,6 +102,7 @@ public sealed class RollingText : UserControl
             batch.Completed += (_, _) =>
             {
                 if (_faces[_current] != leaving) leaving.Text = "";
+                batch.Dispose();
             };
         }
 

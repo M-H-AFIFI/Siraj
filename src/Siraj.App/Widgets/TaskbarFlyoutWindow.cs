@@ -166,6 +166,7 @@ internal sealed class TaskbarFlyoutWindow : Window
             App.Clock.DayChanged -= OnTick;
             App.Theme.Changed -= OnThemeChanged;
             if (App.Adhan != null) App.Adhan.PlayingChanged -= OnAdhanChanged;
+            App.Theme.Unregister(_root);
         };
 
         Refresh();
@@ -176,8 +177,19 @@ internal sealed class TaskbarFlyoutWindow : Window
         if (IsShown) Refresh();
     }
 
-    private void OnThemeChanged() => ApplyTheme();
-    private void OnAdhanChanged(PrayerType? _) => DispatcherQueue.TryEnqueue(Refresh);
+    private void OnThemeChanged()
+    {
+        if (IsShown) ApplyTheme();
+    }
+
+    private void OnAdhanChanged(PrayerType? _)
+    {
+        if (!IsShown) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (IsShown) Refresh();
+        });
+    }
 
     public void ShowNear(RectInt32 anchorRect, Win32.RECT workRect)
     {

@@ -35,7 +35,10 @@ public sealed class FullPlayerOverlay : UserControl
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _breathe;
     private double _breathePhase;
     private bool _isOpen;
+    private bool _subscribed;
     private int _animToken;
+
+    public bool IsOpen => _isOpen;
 
     public event Action<bool>? OpenChanged;
 
@@ -185,26 +188,70 @@ public sealed class FullPlayerOverlay : UserControl
         };
         Content = _backdrop;
 
-        Loaded += (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    public void ReleaseResources()
+    {
+        _isOpen = false;
+        _animToken++;
+        Visibility = Visibility.Collapsed;
+        _breathe?.Stop();
+        _breathe = null;
+        _artSlot.Content = null;
+        _pills.Children.Clear();
+        _scrubber.IsPlaying = false;
+        _scrubber.ReleaseSwapChain();
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!_subscribed)
         {
             App.Media.Changed += Refresh;
             App.Media.PositionTick += UpdateProgress;
+            Views.MainWindow.ActiveChanged += OnActiveChanged;
+            _subscribed = true;
+        }
+        if (_breathe == null)
+        {
             _breathe = DispatcherQueue.CreateTimer();
             _breathe.Interval = TimeSpan.FromMilliseconds(45);
             _breathe.Tick += (_, _) => StepBreathe();
-        };
-        Unloaded += (_, _) =>
+        }
+        if (_isOpen) Refresh();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_subscribed)
         {
             App.Media.Changed -= Refresh;
             App.Media.PositionTick -= UpdateProgress;
+            Views.MainWindow.ActiveChanged -= OnActiveChanged;
+            _subscribed = false;
+        }
+        _breathe?.Stop();
+        _breathe = null;
+    }
+
+    private void OnActiveChanged()
+    {
+        if (!_isOpen) return;
+        bool active = Views.MainWindow.IsActive && App.Media.IsPlaying;
+        _scrubber.IsPlaying = active;
+        if (active && Kit.Motion) _breathe?.Start();
+        else
+        {
             _breathe?.Stop();
-            _breathe = null;
-        };
+            _artHalo.Scale = Vector3.One;
+        }
     }
 
     private void StepBreathe()
     {
-        if (Visibility != Visibility.Visible || !App.Media.IsPlaying || !Kit.Motion)
+        if (!_isOpen || Visibility != Visibility.Visible || !Views.MainWindow.IsActive || !App.Media.IsPlaying || !Kit.Motion)
         {
             _artHalo.Scale = Vector3.One;
             _breathe?.Stop();
@@ -225,13 +272,14 @@ public sealed class FullPlayerOverlay : UserControl
         OpenChanged?.Invoke(true);
         Kit.AnimateIn(_backdrop, 0, 0, 1f, 105);
         Kit.AnimateIn(_card, 0, 14, 0.975f, 135);
-        if (App.Media.IsPlaying && Kit.Motion) _breathe?.Start();
+        if (Views.MainWindow.IsActive && App.Media.IsPlaying && Kit.Motion) _breathe?.Start();
     }
 
     public void Close()
     {
         if (!_isOpen && Visibility == Visibility.Collapsed) return;
         _isOpen = false;
+        _scrubber.IsPlaying = false;
         _breathe?.Stop();
         _artHalo.Scale = Vector3.One;
         OpenChanged?.Invoke(false);
@@ -248,6 +296,12 @@ public sealed class FullPlayerOverlay : UserControl
         if (!App.Media.HasMedia)
         {
             Close();
+            return;
+        }
+        if (!_isOpen)
+        {
+            _scrubber.IsPlaying = false;
+            _breathe?.Stop();
             return;
         }
         var loc = Loc.Current;
@@ -284,8 +338,9 @@ public sealed class FullPlayerOverlay : UserControl
         }
 
         _playIcon.IconKey = App.Media.IsPlaying ? "pause" : "play";
-        _scrubber.IsPlaying = App.Media.IsPlaying;
-        if (Visibility == Visibility.Visible && App.Media.IsPlaying && Kit.Motion)
+        bool activePlay = App.Media.IsPlaying && Views.MainWindow.IsActive;
+        _scrubber.IsPlaying = activePlay;
+        if (Visibility == Visibility.Visible && activePlay && Kit.Motion)
         {
             _breathe?.Start();
         }
@@ -314,10 +369,10 @@ public sealed class FullPlayerOverlay : UserControl
 
     private void UpdateProgress()
     {
-        if (Visibility != Visibility.Visible || App.Media.Kind != MediaKind.Listen) return;
+        if (!_isOpen || Visibility != Visibility.Visible || App.Media.Kind != MediaKind.Listen) return;
         var pos = App.Media.Position;
         var dur = App.Media.Duration;
-        _scrubber.IsPlaying = App.Media.IsPlaying;
+        _scrubber.IsPlaying = App.Media.IsPlaying && Views.MainWindow.IsActive;
         _scrubber.Fraction = dur > TimeSpan.Zero ? pos.TotalMilliseconds / dur.TotalMilliseconds : 0;
         _elapsed.Text = Loc.Current.Digitize(FormatClock(pos));
         _remaining.Text = dur > TimeSpan.Zero ? "-" + Loc.Current.Digitize(FormatClock(dur > pos ? dur - pos : TimeSpan.Zero)) : "--:--";

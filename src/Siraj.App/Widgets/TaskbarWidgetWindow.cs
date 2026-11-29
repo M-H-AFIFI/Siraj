@@ -14,6 +14,7 @@ namespace Siraj.App.Widgets;
 internal sealed class TaskbarWidgetWindow : Window
 {
     private readonly IntPtr _hwnd;
+    private readonly Grid _root;
     private readonly TaskbarPillView _pill;
     private readonly Win32.SubclassProc _subclass;
     private readonly Win32.WinEventProc _winEventProc;
@@ -54,10 +55,10 @@ internal sealed class TaskbarWidgetWindow : Window
         _pill.DragDelta += OnDragDelta;
         _pill.DragCompleted += OnDragCompleted;
 
-        var root = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-        root.Children.Add(_pill);
-        Content = root;
-        App.Theme.Register(root);
+        _root = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        _root.Children.Add(_pill);
+        Content = _root;
+        App.Theme.Register(_root);
         Title = "Siraj taskbar";
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
 
@@ -70,7 +71,7 @@ internal sealed class TaskbarWidgetWindow : Window
         try { AppWindow.IsShownInSwitchers = false; } catch { }
 
         _syncTimer = DispatcherQueue.CreateTimer();
-        _syncTimer.Interval = TimeSpan.FromMilliseconds(900);
+        _syncTimer.Interval = TimeSpan.FromSeconds(5);
         _syncTimer.Tick += (_, _) => { if (!_dragging) SyncPosition(); };
 
         _subclass = OnMessage;
@@ -371,9 +372,11 @@ internal sealed class TaskbarWidgetWindow : Window
 
     private void Cleanup()
     {
+        if (_closed) return;
         _closed = true;
         _syncTimer.Stop();
         App.Theme.Changed -= OnThemeChanged;
+        App.Theme.Unregister(_root);
         if (_fgHook != IntPtr.Zero)
         {
             Win32.UnhookWinEvent(_fgHook);

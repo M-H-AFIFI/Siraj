@@ -16,14 +16,40 @@ internal static class SceneThumbCache
     private static readonly Dictionary<string, WriteableBitmap> Cache = new(StringComparer.Ordinal);
     private static string _paletteKey = "";
 
+    private static string CurrentPaletteKey(Core.Settings.AppSettings s, ColorScheme scheme, int mins)
+    {
+        int bucket = s.LiveSkySync ? (mins / 15) * 15 : 0;
+        return $"{s.Palette}|{scheme.IsDark}|{s.LiveSkySync}|{bucket}";
+    }
+
+    public static bool TryGet(string sceneId, out WriteableBitmap? bitmap)
+    {
+        var s = App.Settings.Current;
+        var scheme = App.Theme.Scheme;
+        var now = DateTime.Now;
+        int mins = now.Hour * 60 + now.Minute;
+        string pKey = CurrentPaletteKey(s, scheme, mins);
+        if (pKey != _paletteKey)
+        {
+            Cache.Clear();
+            _paletteKey = pKey;
+        }
+        return Cache.TryGetValue(sceneId, out bitmap);
+    }
+
+    public static void Clear()
+    {
+        Cache.Clear();
+        _paletteKey = "";
+    }
+
     public static WriteableBitmap? Get(string sceneId)
     {
         var s = App.Settings.Current;
         var scheme = App.Theme.Scheme;
         var now = DateTime.Now;
         int mins = now.Hour * 60 + now.Minute;
-        int bucket = s.LiveSkySync ? (mins / 15) * 15 : 0;
-        string pKey = $"{s.Palette}|{scheme.IsDark}|{s.LiveSkySync}|{bucket}";
+        string pKey = CurrentPaletteKey(s, scheme, mins);
         if (pKey != _paletteKey)
         {
             Cache.Clear();
@@ -69,5 +95,42 @@ internal static class SceneThumbCache
             Log.Error($"scene thumb {sceneId}", e);
             return null;
         }
+    }
+}
+
+internal static class UiCacheTrimmer
+{
+    private static bool _registered;
+
+    public static void EnsureRegistered()
+    {
+        if (_registered) return;
+        _registered = true;
+        App.TrimCachesRequested += OnTrimRequested;
+    }
+
+    private static void OnTrimRequested()
+    {
+        if (App.MainWindowInstance == null)
+        {
+            TrimAll();
+            return;
+        }
+        SceneThumbCache.Clear();
+        SirajGlassBrush.Prune();
+        Controls.SkyCard.ReleaseAll(tearDownCanvas: false);
+        App.TaskbarWidget?.TrimIdleFlyout();
+    }
+
+    public static void TrimAll()
+    {
+        SceneThumbCache.Clear();
+        Controls.PortraitAvatar.ClearCache();
+        Quran.MushafPageView.ClearCache();
+        Quran.MushafRenderer.TrimCache();
+        Sky.SkyRenderer.TrimCache();
+        SirajGlassBrush.Prune();
+        Controls.SkyCard.ReleaseAll(tearDownCanvas: App.MainWindowInstance == null);
+        App.TaskbarWidget?.TrimIdleFlyout();
     }
 }

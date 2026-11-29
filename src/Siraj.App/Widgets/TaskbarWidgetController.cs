@@ -18,7 +18,17 @@ internal sealed class TaskbarWidgetController : IDisposable
     public void Start()
     {
         if (_disposed) return;
+        Theme.UiCacheTrimmer.EnsureRegistered();
         Apply(App.Settings.Current.TaskbarWidget);
+    }
+
+    public void TrimIdleFlyout()
+    {
+        if (_flyout != null && !_flyout.IsShown)
+        {
+            _flyout.Close();
+            _flyout = null;
+        }
     }
 
     public void Apply(TaskbarWidgetConfig config)

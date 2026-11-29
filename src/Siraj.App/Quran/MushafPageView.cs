@@ -77,7 +77,27 @@ internal sealed class MushafPageView : UserControl
         host.Children.Add(_canvas);
         host.Tapped += OnTapped;
         Content = host;
-        Unloaded += (_, _) => _canvas.RemoveFromVisualTree();
+        Unloaded += (_, _) =>
+        {
+            _layout = null;
+            _placed = null;
+            _canvas.RemoveFromVisualTree();
+        };
+    }
+
+    public static void ClearCache()
+    {
+        lock (Layouts)
+        {
+            Layouts.Clear();
+            LayoutOrder.Clear();
+        }
+        _captionLeft?.Dispose();
+        _captionLeft = null;
+        _captionRight?.Dispose();
+        _captionRight = null;
+        _captionCenter?.Dispose();
+        _captionCenter = null;
     }
 
     public void SetColors(MushafColors colors)

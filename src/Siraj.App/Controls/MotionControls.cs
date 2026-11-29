@@ -170,7 +170,9 @@ internal sealed class EqualizerBars : UserControl
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
     private readonly Border[] _bars = new Border[3];
     private DispatcherQueueTimer? _timer;
+    private XamlRoot? _xamlRoot;
     private bool _active;
+    private bool _subscribed;
 
     public bool IsActive
     {
@@ -194,24 +196,57 @@ internal sealed class EqualizerBars : UserControl
             row.Children.Add(_bars[i]);
         }
         Content = row;
-        Loaded += (_, _) =>
+        RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => UpdateState());
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!_subscribed)
+        {
+            Views.MainWindow.ActiveChanged += UpdateState;
+            _xamlRoot = XamlRoot;
+            if (_xamlRoot != null) _xamlRoot.Changed += OnXamlRootChanged;
+            _subscribed = true;
+        }
+        if (_timer == null)
         {
             _timer = DispatcherQueue.CreateTimer();
             _timer.Interval = TimeSpan.FromMilliseconds(55);
             _timer.Tick += (_, _) => Step();
-            UpdateState();
-        };
-        Unloaded += (_, _) =>
-        {
-            _timer?.Stop();
-            _timer = null;
-        };
+        }
+        UpdateState();
     }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_subscribed)
+        {
+            Views.MainWindow.ActiveChanged -= UpdateState;
+            if (_xamlRoot != null)
+            {
+                _xamlRoot.Changed -= OnXamlRootChanged;
+                _xamlRoot = null;
+            }
+            _subscribed = false;
+        }
+        _timer?.Stop();
+        _timer = null;
+    }
+
+    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => UpdateState();
 
     private void UpdateState()
     {
         if (_timer == null) return;
-        if (_active && Kit.Motion) _timer.Start();
+        bool hostVisible = XamlRoot?.IsHostVisible ?? false;
+        var mainRoot = App.MainWindowInstance?.Content?.XamlRoot;
+        bool windowActive = mainRoot == null || !ReferenceEquals(XamlRoot, mainRoot) || Views.MainWindow.IsActive;
+        if (_active && IsLoaded && Visibility == Visibility.Visible && hostVisible && windowActive && Kit.Motion)
+        {
+            if (!_timer.IsRunning) _timer.Start();
+        }
         else
         {
             _timer.Stop();
@@ -235,11 +270,13 @@ internal sealed class EqualizerBars : UserControl
 internal sealed class WavyProgressBar : UserControl
 {
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
-    private readonly CanvasControl _canvas = new() { Height = 28 };
+    private CanvasControl? _canvas = new() { Height = 28 };
     private DispatcherQueueTimer? _timer;
+    private XamlRoot? _xamlRoot;
     private bool _dragging;
     private double _fraction;
     private bool _playing;
+    private bool _subscribed;
 
     public event Action<double>? SeekRequested;
 
@@ -251,7 +288,7 @@ internal sealed class WavyProgressBar : UserControl
             if (!_dragging)
             {
                 _fraction = Math.Clamp(value, 0, 1);
-                _canvas.Invalidate();
+                _canvas?.Invalidate();
             }
         }
     }
@@ -263,7 +300,7 @@ internal sealed class WavyProgressBar : UserControl
         {
             _playing = value;
             UpdateTimer();
-            _canvas.Invalidate();
+            _canvas?.Invalidate();
         }
     }
 
@@ -273,31 +310,86 @@ internal sealed class WavyProgressBar : UserControl
         FlowDirection = FlowDirection.LeftToRight;
         Content = _canvas;
         _canvas.Draw += OnDraw;
+        RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => UpdateTimer());
         PointerPressed += OnDown;
         PointerMoved += OnMove;
         PointerReleased += OnUp;
         PointerCanceled += OnUp;
-        Loaded += (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    public void ReleaseSwapChain()
+    {
+        Unsubscribe();
+        _timer?.Stop();
+        _timer = null;
+        if (_canvas != null)
+        {
+            _canvas.Draw -= OnDraw;
+            Content = null;
+            _canvas.RemoveFromVisualTree();
+            _canvas = null;
+        }
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (_canvas == null)
+        {
+            _canvas = new CanvasControl { Height = 28 };
+            _canvas.Draw += OnDraw;
+            Content = _canvas;
+        }
+        if (!_subscribed)
+        {
+            Views.MainWindow.ActiveChanged += UpdateTimer;
+            _xamlRoot = XamlRoot;
+            if (_xamlRoot != null) _xamlRoot.Changed += OnXamlRootChanged;
+            _subscribed = true;
+        }
+        if (_timer == null)
         {
             _timer = DispatcherQueue.CreateTimer();
             _timer.Interval = TimeSpan.FromMilliseconds(38);
-            _timer.Tick += (_, _) => _canvas.Invalidate();
-            UpdateTimer();
-        };
-        Unloaded += (_, _) =>
-        {
-            _timer?.Stop();
-            _timer = null;
-        };
+            _timer.Tick += (_, _) => _canvas?.Invalidate();
+        }
+        UpdateTimer();
     }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        Unsubscribe();
+        _timer?.Stop();
+        _timer = null;
+    }
+
+    private void Unsubscribe()
+    {
+        if (!_subscribed) return;
+        Views.MainWindow.ActiveChanged -= UpdateTimer;
+        if (_xamlRoot != null)
+        {
+            _xamlRoot.Changed -= OnXamlRootChanged;
+            _xamlRoot = null;
+        }
+        _subscribed = false;
+    }
+
+    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => UpdateTimer();
 
     private void UpdateTimer()
     {
-        if (_timer == null) return;
-        if (_playing && Kit.Motion)
-            _timer.Start();
+        if (_timer == null || _canvas == null) return;
+        bool hostVisible = XamlRoot?.IsHostVisible ?? false;
+        if (_playing && IsLoaded && Visibility == Visibility.Visible && hostVisible && Views.MainWindow.IsActive && Kit.Motion)
+        {
+            if (!_timer.IsRunning) _timer.Start();
+        }
         else
+        {
             _timer.Stop();
+        }
     }
 
     private void UpdateFromPointer(PointerRoutedEventArgs e)
@@ -305,7 +397,7 @@ internal sealed class WavyProgressBar : UserControl
         if (ActualWidth <= 16) return;
         var pt = e.GetCurrentPoint(this).Position;
         _fraction = Math.Clamp((pt.X - 8) / (ActualWidth - 16), 0, 1);
-        _canvas.Invalidate();
+        _canvas?.Invalidate();
     }
 
     private void OnDown(object sender, PointerRoutedEventArgs e)

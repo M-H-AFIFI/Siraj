@@ -1605,6 +1605,14 @@ internal static class SkyRenderer
     private static CanvasBitmap? _rays;
     private static uint _raysColor;
 
+    public static void TrimCache()
+    {
+        _rays?.Dispose();
+        _rays = null;
+        _raysColor = 0;
+        _rayMask = null;
+    }
+
     private static float SunLow(float progress, float span)
     {
         float fromHorizon = MathF.Min(progress - SolarArc.SunriseOnArc, SolarArc.SunsetOnArc - progress);

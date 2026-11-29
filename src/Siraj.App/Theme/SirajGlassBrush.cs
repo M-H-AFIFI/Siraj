@@ -55,6 +55,8 @@ public sealed class SirajGlassBrush : XamlCompositionBrushBase
         return new SirajGlassBrush(_role, TintColor, BlurAmount, FallbackColor);
     }
 
+    public static void Prune() => Instances.RemoveAll(w => !w.TryGetTarget(out _));
+
     public static void UpdateRole(string role, Color tintColor, float blurAmount, Color fallback)
     {
         RoleSpecs[role] = new RoleSpec(tintColor, Math.Max(0f, blurAmount), fallback);
@@ -127,7 +129,7 @@ public sealed class SirajGlassBrush : XamlCompositionBrushBase
         {
             try
             {
-                var blur = new GaussianBlurEffect
+                using var blur = new GaussianBlurEffect
                 {
                     Name = "Blur",
                     BlurAmount = BlurAmount,
@@ -135,12 +137,12 @@ public sealed class SirajGlassBrush : XamlCompositionBrushBase
                     Optimization = EffectOptimization.Balanced,
                     Source = new CompositionEffectSourceParameter("Backdrop"),
                 };
-                var tint = new ColorSourceEffect
+                using var tint = new ColorSourceEffect
                 {
                     Name = "Tint",
                     Color = TintColor,
                 };
-                var composite = new CompositeEffect
+                using var composite = new CompositeEffect
                 {
                     Mode = Microsoft.Graphics.Canvas.CanvasComposite.SourceOver,
                     Sources = { blur, tint },

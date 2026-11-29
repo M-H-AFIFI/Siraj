@@ -44,6 +44,7 @@ internal sealed class WidgetView : UserControl
 {
     private WidgetConfig _config;
     private readonly bool _live;
+    private bool _subscribed;
     private Action? _update;
     private IDisposable? _seconds;
     private Inks _ink = Inks.Plain;
@@ -59,22 +60,34 @@ internal sealed class WidgetView : UserControl
         _config = config;
         _live = live;
         Face = WidgetFaces.Find(config.Face);
-        Loaded += (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!_subscribed)
         {
             App.Clock.Tick += Tick;
             App.Clock.DayChanged += Rebuild;
             App.Theme.Changed += Rebuild;
-            Rebuild();
-            UpdateCadence();
-        };
-        Unloaded += (_, _) =>
+            _subscribed = true;
+        }
+        Rebuild();
+        UpdateCadence();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_subscribed)
         {
             App.Clock.Tick -= Tick;
             App.Clock.DayChanged -= Rebuild;
             App.Theme.Changed -= Rebuild;
-            _seconds?.Dispose();
-            _seconds = null;
-        };
+            _subscribed = false;
+        }
+        _seconds?.Dispose();
+        _seconds = null;
     }
 
     public void Apply(WidgetConfig config)
@@ -98,7 +111,7 @@ internal sealed class WidgetView : UserControl
         UpdateCadence();
     }
 
-    private bool WantsSeconds => Face.Seconds && App.Clock.State switch
+    private bool WantsSeconds => _live && IsLoaded && Face.Seconds && App.Clock.State switch
     {
         PrayerState.UpcomingAzan u => u.Remaining <= SecondsWindow,
         null => false,

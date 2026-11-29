@@ -11,8 +11,9 @@ namespace Siraj.App.Controls;
 public sealed class LiveBackdropControl : UserControl
 {
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
-    private readonly CanvasControl _canvas = new() { IsHitTestVisible = false };
+    private CanvasControl? _canvas = new() { IsHitTestVisible = false };
     private DispatcherQueueTimer? _timer;
+    private XamlRoot? _xamlRoot;
     private bool _paused;
     private bool _subscribed;
 
@@ -41,20 +42,42 @@ public sealed class LiveBackdropControl : UserControl
     {
         IsHitTestVisible = false;
         Content = _canvas;
+        RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => UpdateTimer());
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }
 
-    public void Refresh() => _canvas.Invalidate();
+    public void Refresh() => _canvas?.Invalidate();
+
+    public void ReleaseSwapChain()
+    {
+        Unsubscribe();
+        _timer?.Stop();
+        _timer = null;
+        if (_canvas != null)
+        {
+            _canvas.Draw -= OnDraw;
+            Content = null;
+            _canvas.RemoveFromVisualTree();
+            _canvas = null;
+        }
+    }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        if (_canvas == null)
+        {
+            _canvas = new CanvasControl { IsHitTestVisible = false };
+            Content = _canvas;
+        }
         if (!_subscribed)
         {
             _canvas.Draw += OnDraw;
             App.Theme.Changed += OnThemeOrSettings;
             App.Settings.Changed += OnSettings;
             Views.MainWindow.ActiveChanged += UpdateTimer;
+            _xamlRoot = XamlRoot;
+            if (_xamlRoot != null) _xamlRoot.Changed += OnXamlRootChanged;
             _subscribed = true;
         }
         _lastScene = LiveScenes.NormalizeId(OverrideScene ?? App.Settings.Current.LiveScene);
@@ -65,30 +88,40 @@ public sealed class LiveBackdropControl : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
-        if (_subscribed)
-        {
-            _canvas.Draw -= OnDraw;
-            App.Theme.Changed -= OnThemeOrSettings;
-            App.Settings.Changed -= OnSettings;
-            Views.MainWindow.ActiveChanged -= UpdateTimer;
-            _subscribed = false;
-        }
+        Unsubscribe();
         _timer?.Stop();
     }
+
+    private void Unsubscribe()
+    {
+        if (!_subscribed) return;
+        if (_canvas != null) _canvas.Draw -= OnDraw;
+        App.Theme.Changed -= OnThemeOrSettings;
+        App.Settings.Changed -= OnSettings;
+        Views.MainWindow.ActiveChanged -= UpdateTimer;
+        if (_xamlRoot != null)
+        {
+            _xamlRoot.Changed -= OnXamlRootChanged;
+            _xamlRoot = null;
+        }
+        _subscribed = false;
+    }
+
+    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => UpdateTimer();
 
     private DispatcherQueueTimer CreateTimer()
     {
         var timer = DispatcherQueue.CreateTimer();
         // 30 fps for the main backdrop, 15 fps for secondary preview cards so they don't compete.
         timer.Interval = TimeSpan.FromMilliseconds(OverrideScene != null ? 66 : 33);
-        timer.Tick += (_, _) => _canvas.Invalidate();
+        timer.Tick += (_, _) => _canvas?.Invalidate();
         return timer;
     }
 
     private void OnThemeOrSettings() => DispatcherQueue.TryEnqueue(() =>
     {
         UpdateTimer();
-        _canvas.Invalidate();
+        _canvas?.Invalidate();
     });
 
     private void OnSettings(Core.Settings.AppSettings old, Core.Settings.AppSettings updated)
@@ -110,19 +143,23 @@ public sealed class LiveBackdropControl : UserControl
 
     private void UpdateTimer()
     {
-        if (_timer == null) return;
+        if (_timer == null || _canvas == null) return;
         var s = App.Settings.Current;
         bool live = OverrideLive ?? s.LiveBackground;
         bool glass = OverrideGlass ?? s.GlassUi;
-        bool want = Animate && !_paused && (live || glass) && Kit.Motion && Views.MainWindow.IsActive;
+        bool hostVisible = XamlRoot?.IsHostVisible ?? false;
+        bool want = IsLoaded && Visibility == Visibility.Visible && hostVisible
+            && Animate && !_paused && (live || glass) && Kit.Motion && Views.MainWindow.IsActive;
         if (want)
         {
-            _timer.Start();
+            if (!_timer.IsRunning) _timer.Start();
         }
         else
         {
+            bool wasRunning = _timer.IsRunning;
             _timer.Stop();
-            _canvas.Invalidate();
+            if (wasRunning && hostVisible && Visibility == Visibility.Visible)
+                _canvas.Invalidate();
         }
     }
 

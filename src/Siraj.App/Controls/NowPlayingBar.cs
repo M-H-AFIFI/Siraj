@@ -24,6 +24,7 @@ public sealed class NowPlayingBar : UserControl
     private readonly Button _nextBtn;
     private readonly Button _closeBtn;
     private bool _visible;
+    private bool _subscribed;
     private int _animToken;
 
     public event Action? ExpandRequested;
@@ -146,22 +147,43 @@ public sealed class NowPlayingBar : UserControl
         ElementCompositionPreview.SetIsTranslationEnabled(_shell, true);
         Content = _shell;
 
-        Loaded += (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    public bool SuppressForReader { get; set; }
+
+    public void ReleaseResources()
+    {
+        _visible = false;
+        _animToken++;
+        Visibility = Visibility.Collapsed;
+        _artSlot.Content = null;
+        _eq.IsActive = false;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!_subscribed)
         {
             App.Media.Changed += Refresh;
             App.Media.PositionTick += UpdateProgress;
             App.QuranPlayer.Changed += Refresh;
-            Refresh();
-        };
-        Unloaded += (_, _) =>
+            _subscribed = true;
+        }
+        Refresh();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_subscribed)
         {
             App.Media.Changed -= Refresh;
             App.Media.PositionTick -= UpdateProgress;
             App.QuranPlayer.Changed -= Refresh;
-        };
+            _subscribed = false;
+        }
     }
-
-    public bool SuppressForReader { get; set; }
 
     public void Refresh()
     {

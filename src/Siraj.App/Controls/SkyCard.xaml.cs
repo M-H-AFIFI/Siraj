@@ -26,10 +26,30 @@ public sealed partial class SkyCard : UserControl
     private const double BadgeRockRadPerSec = 2.0 * Math.PI / 7.0;
     private static readonly Argb MoonlitText = Argb.Hex(0xFFC8D6FF);
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
+    private static readonly List<WeakReference<SkyCard>> Instances = [];
+
+    private readonly SolidColorBrush _phaseIconBrush = new();
+    private readonly SolidColorBrush _badgeBgBrush = new();
+    private readonly SolidColorBrush _badgeFgBrush = new();
+    private readonly SolidColorBrush _pillBgBrush = new();
+    private readonly SolidColorBrush _pillPulseBorderBrush = new();
+    private readonly LinearGradientBrush _pillSteadyBorderBrush = new()
+    {
+        StartPoint = new Point(0, 0),
+        EndPoint = new Point(0, 1),
+        GradientStops =
+        {
+            new GradientStop { Color = Color.FromArgb(82, 255, 255, 255), Offset = 0 },
+            new GradientStop { Offset = 0.5 },
+            new GradientStop { Offset = 1 },
+        },
+    };
+    private readonly SolidColorBrush _countdownIconBrush = new();
 
     private IDisposable? _seconds;
     private readonly double _born = Clock.Elapsed.TotalSeconds;
     private DispatcherQueueTimer? _frames;
+    private XamlRoot? _xamlRoot;
     private readonly SkyGeometry _geo = new();
     private MoonPhase? _moon;
     private long _moonMinute = -1;
@@ -41,6 +61,8 @@ public sealed partial class SkyCard : UserControl
     private Size _layersSize;
     private string? _shownPrayer, _shownPhase;
     private bool _entered;
+    private bool _subscribed;
+    private bool _canvasRemoved;
     private bool _isSunIcon = true;
     private bool _pulsingPill;
     private bool _duringAzan;
@@ -52,6 +74,16 @@ public sealed partial class SkyCard : UserControl
     public SkyCard()
     {
         InitializeComponent();
+        lock (Instances)
+        {
+            Instances.RemoveAll(w => !w.TryGetTarget(out _));
+            Instances.Add(new WeakReference<SkyCard>(this));
+        }
+        PhaseIcon.Brush = _phaseIconBrush;
+        LabelBadge.Background = _badgeBgBrush;
+        LabelText.Foreground = _badgeFgBrush;
+        CountdownPill.Background = _pillBgBrush;
+        CountdownIcon.Brush = _countdownIconBrush;
         Kit.Lift(HijriCapsule);
         Kit.Lift(GregorianButton);
         AttachTextShadow(LabelShadowHost, LabelText, Color.FromArgb(140, 0, 0, 0), new Vector3(0, 2, 0), 12f);
@@ -59,8 +91,52 @@ public sealed partial class SkyCard : UserControl
         AttachTextShadow(TimeShadowHost, PrayerTimeText, Color.FromArgb(140, 0, 0, 0), new Vector3(0, 2, 0), 12f);
         AttachTextShadow(GregorianShadowHost, GregorianText, Color.FromArgb(217, 0, 0, 0), new Vector3(0, 1, 0), 6f);
         AttachTextShadow(HijriShadowHost, HijriCapsuleText, Color.FromArgb(153, 0, 0, 0), new Vector3(0, 1, 0), 3f);
+        RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => UpdateMotion());
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+    }
+
+    internal static void ReleaseAll(bool tearDownCanvas)
+    {
+        List<SkyCard> live = [];
+        lock (Instances)
+        {
+            for (int i = Instances.Count - 1; i >= 0; i--)
+            {
+                if (Instances[i].TryGetTarget(out var card))
+                    live.Add(card);
+                else
+                    Instances.RemoveAt(i);
+            }
+        }
+        foreach (var card in live)
+            card.ReleaseGpuResources(tearDownCanvas);
+    }
+
+    internal void ReleaseGpuResources(bool tearDownCanvas)
+    {
+        if (!tearDownCanvas && IsLoaded) return;
+        if (tearDownCanvas)
+        {
+            Unsubscribe();
+            _frames?.Stop();
+            _frames = null;
+        }
+        _back?.Dispose();
+        _back = null;
+        _front?.Dispose();
+        _front = null;
+        _glass?.Dispose();
+        _glass = null;
+        _geo.Dispose();
+        _layersStep = -1;
+        _layersAccent = 0;
+        _layersSize = default;
+        if (tearDownCanvas && !_canvasRemoved)
+        {
+            _canvasRemoved = true;
+            Canvas.RemoveFromVisualTree();
+        }
     }
 
     private static void AttachTextShadow(FrameworkElement host, TextBlock source, Color color, Vector3 offset, float blur)
@@ -89,37 +165,26 @@ public sealed partial class SkyCard : UserControl
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        _seconds = App.Clock.SubscribeSeconds();
-        App.Clock.Tick += OnTick;
-        App.Clock.DayChanged += OnTick;
-        App.Theme.Changed += OnThemeChanged;
-        XamlRoot.Changed += OnXamlRootChanged;
-        Views.MainWindow.ActiveChanged += UpdateMotion;
-
-        _frames = DispatcherQueue.CreateTimer();
-        _frames.Interval = TimeSpan.FromMilliseconds(66);
-        _frames.Tick += (_, _) =>
+        if (_canvasRemoved) return;
+        if (!_subscribed)
         {
-            double t = Clock.Elapsed.TotalSeconds - _born;
-            PhaseIconRotation.Angle = _isSunIcon ? (t * 6.0) % 360.0 : 9.0 * Math.Sin(t * BadgeRockRadPerSec);
-            if (_pulsingPill)
-            {
-                double phase = (t % 2.4) / 1.2;
-                if (phase > 1.0) phase = 2.0 - phase;
-                double eased = phase * phase * (3.0 - 2.0 * phase);
-                byte a = (byte)Math.Clamp((0.35 + 0.50 * eased) * 255.0, 0, 255);
-                CountdownPill.BorderBrush = new SolidColorBrush(Color.FromArgb(a, _pillPulseBase.R, _pillPulseBase.G, _pillPulseBase.B));
-            }
-            if (_duringAzan)
-            {
-                double p = (t % 1.6) / 1.6;
-                double radiate = 0.8 * (1.0 - p * p);
-                AzanGlow.Opacity = radiate * 0.4;
-            }
-            Canvas.Invalidate();
-        };
+            App.Clock.Tick += OnTick;
+            App.Clock.DayChanged += OnTick;
+            App.Theme.Changed += OnThemeChanged;
+            _xamlRoot = XamlRoot;
+            if (_xamlRoot != null) _xamlRoot.Changed += OnXamlRootChanged;
+            Views.MainWindow.ActiveChanged += UpdateMotion;
+            _subscribed = true;
+        }
 
-        UpdateMotion();
+        if (_frames == null)
+        {
+            _frames = DispatcherQueue.CreateTimer();
+            _frames.Interval = TimeSpan.FromMilliseconds(66);
+            _frames.Tick += OnFrameTick;
+        }
+
+        SyncActivity(tickOnResume: false);
         _shownPrayer = _shownPhase = null;
         _lastDaytimeBrush = null;
         _lastBorderKey = 0;
@@ -131,8 +196,33 @@ public sealed partial class SkyCard : UserControl
         }
     }
 
+    private void OnFrameTick(DispatcherQueueTimer sender, object args)
+    {
+        if (_canvasRemoved) return;
+        double t = Clock.Elapsed.TotalSeconds - _born;
+        PhaseIconRotation.Angle = _isSunIcon ? (t * 6.0) % 360.0 : 9.0 * Math.Sin(t * BadgeRockRadPerSec);
+        if (_pulsingPill)
+        {
+            double phase = (t % 2.4) / 1.2;
+            if (phase > 1.0) phase = 2.0 - phase;
+            double eased = phase * phase * (3.0 - 2.0 * phase);
+            byte a = (byte)Math.Clamp((0.35 + 0.50 * eased) * 255.0, 0, 255);
+            _pillPulseBorderBrush.Color = Color.FromArgb(a, _pillPulseBase.R, _pillPulseBase.G, _pillPulseBase.B);
+            if (!ReferenceEquals(CountdownPill.BorderBrush, _pillPulseBorderBrush))
+                CountdownPill.BorderBrush = _pillPulseBorderBrush;
+        }
+        if (_duringAzan)
+        {
+            double p = (t % 1.6) / 1.6;
+            double radiate = 0.8 * (1.0 - p * p);
+            AzanGlow.Opacity = radiate * 0.4;
+        }
+        Canvas.Invalidate();
+    }
+
     private void OnThemeChanged()
     {
+        if (_canvasRemoved) return;
         _lastDaytimeBrush = null;
         _lastBorderKey = 0;
         OnTick();
@@ -151,38 +241,69 @@ public sealed partial class SkyCard : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
-        _seconds?.Dispose();
-        _seconds = null;
-        App.Clock.Tick -= OnTick;
-        App.Clock.DayChanged -= OnTick;
-        App.Theme.Changed -= OnThemeChanged;
-        if (XamlRoot != null) XamlRoot.Changed -= OnXamlRootChanged;
-        Views.MainWindow.ActiveChanged -= UpdateMotion;
+        Unsubscribe();
         _frames?.Stop();
         _frames = null;
         // Keep the Win2D Canvas and cached render targets intact so revisiting cached PrayerPage renders immediately.
     }
 
+    private void Unsubscribe()
+    {
+        _seconds?.Dispose();
+        _seconds = null;
+        if (!_subscribed) return;
+        App.Clock.Tick -= OnTick;
+        App.Clock.DayChanged -= OnTick;
+        App.Theme.Changed -= OnThemeChanged;
+        if (_xamlRoot != null)
+        {
+            _xamlRoot.Changed -= OnXamlRootChanged;
+            _xamlRoot = null;
+        }
+        Views.MainWindow.ActiveChanged -= UpdateMotion;
+        _subscribed = false;
+    }
+
     private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => UpdateMotion();
     private static bool MotionWanted => !App.Settings.Current.ReduceMotion && Win32.AnimationsEnabled();
 
-    private void UpdateMotion()
+    private void UpdateMotion() => SyncActivity(tickOnResume: true);
+
+    private void SyncActivity(bool tickOnResume)
     {
-        if (_frames == null) return;
-        bool visible = XamlRoot?.IsHostVisible ?? false;
-        if (visible && Views.MainWindow.IsActive && MotionWanted)
+        bool visible = !_canvasRemoved && IsLoaded && Visibility == Visibility.Visible && (XamlRoot?.IsHostVisible ?? false);
+        bool active = visible && Views.MainWindow.IsActive;
+        if (active)
         {
-            _frames.Start();
+            if (_seconds == null)
+            {
+                _seconds = App.Clock.SubscribeSeconds();
+                if (tickOnResume) OnTick();
+            }
+        }
+        else if (_seconds != null)
+        {
+            _seconds.Dispose();
+            _seconds = null;
+        }
+
+        if (_frames == null) return;
+        if (active && MotionWanted)
+        {
+            if (!_frames.IsRunning) _frames.Start();
         }
         else
         {
+            bool wasRunning = _frames.IsRunning;
             _frames.Stop();
-            Canvas.Invalidate();
+            if (wasRunning && visible)
+                Canvas.Invalidate();
         }
     }
 
     private void OnTick()
     {
+        if (_canvasRemoved) return;
         var loc = Loc.Current;
         var clock = App.Clock;
         var now = clock.Now;
@@ -209,8 +330,8 @@ public sealed partial class SkyCard : UserControl
         {
             PhaseChip.Visibility = Visibility.Collapsed;
             CountdownHost.Visibility = Visibility.Collapsed;
-            LabelBadge.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
-            LabelText.Foreground = new SolidColorBrush(Color.FromArgb(217, 255, 255, 255));
+            _badgeBgBrush.Color = Color.FromArgb(0, 0, 0, 0);
+            _badgeFgBrush.Color = Color.FromArgb(217, 255, 255, 255);
             LabelText.Text = loc["location_required"];
             NameText.Text = loc["onboarding_loc_title"];
             PrayerTimeText.Text = "";
@@ -239,8 +360,9 @@ public sealed partial class SkyCard : UserControl
 
         PhaseText.Text = loc[arc.PhaseKey];
         _isSunIcon = arc.IsDaytime;
-        PhaseIcon.IconKey = _isSunIcon ? "wb_sunny" : "nights_stay";
-        PhaseIcon.Brush = new SolidColorBrush(ThemeService.ToColor(skyTheme.OrbGlow));
+        string phaseIconKey = _isSunIcon ? "wb_sunny" : "nights_stay";
+        if (PhaseIcon.IconKey != phaseIconKey) PhaseIcon.IconKey = phaseIconKey;
+        _phaseIconBrush.Color = ThemeService.ToColor(skyTheme.OrbGlow);
 
         bool isDuringAzan = state is PrayerState.AzanCalled;
         bool isWaitingForIqama = state is PrayerState.WaitingForIqama;
@@ -350,33 +472,31 @@ public sealed partial class SkyCard : UserControl
                 break;
         }
 
-        LabelBadge.Background = new SolidColorBrush(badgeBg);
-        LabelText.Foreground = new SolidColorBrush(badgeFg);
-        CountdownPill.Background = new SolidColorBrush(pillBg);
+        _badgeBgBrush.Color = badgeBg;
+        _badgeFgBrush.Color = badgeFg;
+        _pillBgBrush.Color = pillBg;
         CountdownPill.BorderThickness = new Thickness(borderWidth);
         if (_pulsingPill)
         {
             if (_frames == null || !_frames.IsRunning)
-                CountdownPill.BorderBrush = new SolidColorBrush(Color.FromArgb(217, pillAccent.R, pillAccent.G, pillAccent.B));
+            {
+                _pillPulseBorderBrush.Color = Color.FromArgb(217, pillAccent.R, pillAccent.G, pillAccent.B);
+                if (!ReferenceEquals(CountdownPill.BorderBrush, _pillPulseBorderBrush))
+                    CountdownPill.BorderBrush = _pillPulseBorderBrush;
+            }
         }
         else
         {
             byte midA = (byte)Math.Round(MathF.Min(pillAccentAlpha * 0.75f, 0.55f) * 255f);
             byte botA = (byte)Math.Round(MathF.Min(pillAccentAlpha * 0.25f, 0.20f) * 255f);
-            CountdownPill.BorderBrush = new LinearGradientBrush
-            {
-                StartPoint = new Point(0, 0),
-                EndPoint = new Point(0, 1),
-                GradientStops =
-                {
-                    new GradientStop { Color = Color.FromArgb(82, 255, 255, 255), Offset = 0 },
-                    new GradientStop { Color = Color.FromArgb(midA, pillAccent.R, pillAccent.G, pillAccent.B), Offset = 0.5 },
-                    new GradientStop { Color = Color.FromArgb(botA, pillAccent.R, pillAccent.G, pillAccent.B), Offset = 1 },
-                },
-            };
+            _pillSteadyBorderBrush.GradientStops[1].Color = Color.FromArgb(midA, pillAccent.R, pillAccent.G, pillAccent.B);
+            _pillSteadyBorderBrush.GradientStops[2].Color = Color.FromArgb(botA, pillAccent.R, pillAccent.G, pillAccent.B);
+            if (!ReferenceEquals(CountdownPill.BorderBrush, _pillSteadyBorderBrush))
+                CountdownPill.BorderBrush = _pillSteadyBorderBrush;
         }
-        CountdownIcon.Brush = new SolidColorBrush(iconTint);
-        CountdownIcon.IconKey = isDuringAzan ? "notifications" : "timer";
+        _countdownIconBrush.Color = iconTint;
+        string countIconKey = isDuringAzan ? "notifications" : "timer";
+        if (CountdownIcon.IconKey != countIconKey) CountdownIcon.IconKey = countIconKey;
 
         var textLight = arc.IsDaytime ? Argb.Lerp(skyTheme.OrbCore, skyTheme.OrbGlow, 0.55f) : MoonlitText;
         uint tintKey = (uint)(textLight.R << 16 | textLight.G << 8 | textLight.B);

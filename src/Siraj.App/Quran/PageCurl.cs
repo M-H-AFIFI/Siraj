@@ -22,6 +22,12 @@ internal sealed class PageCurl
 
     public double Progress { get; set; }
 
+    private float[] _xs = [];
+    private float[] _zs = [];
+    private float[] _angles = [];
+    private float[] _depthKeys = [];
+    private int[] _order = [];
+
     private Rect LandingRect => new(Leaf.Right, Leaf.Y, Leaf.Width, Leaf.Height);
 
     public void Draw(CanvasDrawingSession ds)
@@ -40,32 +46,42 @@ internal sealed class PageCurl
 
         // Slice the turning page into vertical strips with perspective projection.
         int n = Math.Clamp((int)(w / 4), 24, 180);
+        if (_xs.Length < n + 1)
+        {
+            _xs = new float[n + 1];
+            _zs = new float[n + 1];
+            _angles = new float[n];
+            _depthKeys = new float[n];
+            _order = new int[n];
+        }
         float du = w / n;
         float turn = MathF.PI * t;
         float bend = 1.15f * MathF.Sin(MathF.PI * t);
         float eye = 5.5f * h;
-        var xs = new float[n + 1];
-        var zs = new float[n + 1];
-        var angles = new float[n];
+        _xs[0] = 0;
+        _zs[0] = 0;
         for (int i = 0; i < n; i++)
         {
             float u = (i + 0.5f) / n;
             float a = Math.Clamp(turn + bend * MathF.Pow(u, 1.7f), 0, MathF.PI);
-            angles[i] = a;
-            xs[i + 1] = xs[i] + MathF.Cos(a) * du;
-            zs[i + 1] = zs[i] + MathF.Sin(a) * du;
+            _angles[i] = a;
+            _xs[i + 1] = _xs[i] + MathF.Cos(a) * du;
+            _zs[i + 1] = _zs[i] + MathF.Sin(a) * du;
+            _depthKeys[i] = _zs[i] + _zs[i + 1];
+            _order[i] = i;
         }
-        float Screen(int i) => spine - xs[i] * eye / (eye - zs[i]);
-        float Scale(int i) => eye / (eye - zs[i]);
+        float Screen(int i) => spine - _xs[i] * eye / (eye - _zs[i]);
+        float Scale(int i) => eye / (eye - _zs[i]);
 
         // Fade out single-page turns near completion.
         float alpha = Single ? Math.Clamp((0.86f - t) / 0.3f, 0, 1) : 1;
 
         DrawCastShadow(ds, t, Screen, n, spine, top, h);
 
-        var order = Enumerable.Range(0, n).OrderBy(i => zs[i] + zs[i + 1]).ToArray();
-        foreach (int i in order)
+        Array.Sort(_depthKeys, _order, 0, n);
+        for (int k = 0; k < n; k++)
         {
+            int i = _order[k];
             float x0 = Screen(i), x1 = Screen(i + 1);
             float s = (Scale(i) + Scale(i + 1)) / 2;
             float left = Math.Min(x0, x1), right = Math.Max(x0, x1);
@@ -83,10 +99,10 @@ internal sealed class PageCurl
             }
 
             // Shade strips by tilt angle and add a highlight near the curl crest.
-            float facing = MathF.Abs(MathF.Cos(angles[i]));
+            float facing = MathF.Abs(MathF.Cos(_angles[i]));
             float dark = (1 - facing) * (IsDarkPaper ? 0.55f : 0.42f);
             if (dark > 0.01f) ds.FillRectangle(dest, Color.FromArgb((byte)(255 * dark * alpha), 0, 0, 0));
-            float crest = front ? angles[i] - 0.62f : (MathF.PI - angles[i]) - 0.62f;
+            float crest = front ? _angles[i] - 0.62f : (MathF.PI - _angles[i]) - 0.62f;
             float sheen = 0.16f * MathF.Exp(-crest * crest / 0.06f) * MathF.Sin(MathF.PI * t);
             if (sheen > 0.01f && !IsDarkPaper) ds.FillRectangle(dest, Color.FromArgb((byte)(255 * sheen * alpha), 255, 255, 255));
         }
